@@ -15,7 +15,7 @@ from mlx_vlm.models.qwen4_exp import language, ple_storage
 from mlx_vlm.models.qwen4_exp.language import LanguageModel, QSAKVCache, Qwen4ExpBatchInvariantForward
 from mlx_vlm.models.qwen4_moe.config import TextConfig
 from mlx_vlm.models.switch_layers import QuantizedSwitchLinear, SwitchGLU
-from look import look
+from look import best, look
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~/.cache/dream-engine/qwen4-35b-a3b-4bit-half")   # scales and biases in float16: an M2 has no bfloat16 in hardware
@@ -85,6 +85,18 @@ def attention(q, k, v, *blocks, scale, block_size, causal, mask_factory, theirs=
     if causal and q.shape[-2] > BLOCK and q.dtype == mx.float16 and q.shape[0] == 1: return look(q, k, v, *blocks, scale)
     return theirs(q, k, v, *blocks, scale=scale, block_size=block_size, causal=causal, mask_factory=mask_factory, **how)
 language.dispatch_qsa_attention = attention
+
+def select(self, qk, cache, position_ids, theirs=language.Qwen4ExpQSAIndexer.select_from_projected):
+    """Which blocks each token looks at: the model's own steps, but the best 512 are picked by a kernel of ours in place of sorting all."""
+    B, T, _ = qk.shape
+    if B != 1 or T <= BLOCK or cache is None or qk.dtype != mx.float16 or cache.offset + T <= DENSE: return theirs(self, qk, cache, position_ids)
+    ends = getattr(cache, "index_offset", cache.offset) + mx.arange(T, dtype=mx.int32) + 1; position_ids = self._default_position_ids(1, cache.offset, T) if position_ids is None else position_ids
+    qk = qk.reshape(1, T, 5, 128); q = self._apply_rope(self.q_layernorm(qk[:, :, :4]).transpose(0, 2, 1, 3), position_ids); raw, at = cache.update_indexer(qk[:, :, 4], position_ids)
+    n, k = raw.shape[1] // 4, getattr(cache, "index_block_keys", None); f = 0 if k is None else k.shape[2]
+    if n > f: new = self._apply_rope(self.k_layernorm(raw[:, 4 * f:4 * n].reshape(1, n - f, 4, 128).astype(mx.float32).mean(2).astype(raw.dtype))[:, None], at[..., 4 * mx.arange(f, n)]); k = mx.concatenate([k, new], axis=2) if f else new
+    cache.index_block_keys, cache.index_block_ratio = k, 4; score = mx.maximum(q.astype(mx.float32) @ k.astype(mx.float32).swapaxes(-1, -2), 0).sum(1)
+    return types.SimpleNamespace(selected_blocks=best(score[0], ends)[None], query_ends=ends[None], complete_counts=ends[None] // 4, left_padding=mx.zeros((1,), mx.int32), key_len=raw.shape[1], zero_padding=True)
+language.Qwen4ExpQSAIndexer.select_from_projected = select
 
 class Rows(nn.Module):
     """Token embeddings by rows from the disk: 0.29 GB that need not be in memory."""

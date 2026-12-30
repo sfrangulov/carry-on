@@ -37,3 +37,22 @@ def look(q, k, v, blocks, ends, scale, groups=4):
     """q: 1, 16, T, 256; k, v: 1, 2, any, 256; blocks: 1, T, 512, -1 for none; ends: 1, T, how many tokens each one sees."""
     T = q.shape[2]; b = mx.contiguous(blocks.astype(mx.int32)); e = mx.contiguous(ends.astype(mx.int32))
     return KERNEL(inputs=[q, k, v, b, e, mx.array([scale])], template=[("LEN", T), ("TOP", b.shape[-1]), ("N", groups)], grid=(groups * 32, 2 * T, 1), threadgroup=(groups * 32, 1, 1), output_shapes=[q.shape], output_dtypes=[mx.float16])[0]
+
+BEST = """
+  // the largest threshold that still leaves TOP blocks, found by halving the bits of the numbers, then their list; 1,024 lanes for a token
+  uint t = threadgroup_position_in_grid.y, i = thread_position_in_threadgroup.x, sg = simdgroup_index_in_threadgroup, l = thread_index_in_simdgroup, n = uint(ends[t]) / 4; auto o = out + t * TOP;
+  if (n <= TOP) { for (uint b = i; b < TOP; b += 1024) o[b] = b < n ? int(b) : -1; return; }
+  auto s = (device const uint*)(scores + t * scores_shape[1]); threadgroup uint part[64]; uint lo = 0, hi = 0x7f800000u;   // scores are never below 0, so their bits are in the order of their values
+  while (hi - lo > 1) {
+    uint mid = lo + (hi - lo) / 2, c = 0; for (uint b = i; b < n; b += 1024) c += s[b] >= mid; c = simd_sum(c); if (l == 0) part[sg] = c; threadgroup_barrier(mem_flags::mem_threadgroup);
+    c = simd_sum(l < simdgroups_per_threadgroup ? part[l] : 0); if (c >= TOP) lo = mid; else hi = mid; if (c == TOP) break; threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup); uint c = 0; for (uint b = i; b < n; b += 1024) c += s[b] > lo; uint before = simd_prefix_exclusive_sum(c), all = simd_sum(c); if (l == 0) part[sg] = all; threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint k = 0; k < sg; k++) before += part[k]; uint above = 0; for (uint k = 0; k < simdgroups_per_threadgroup; k++) above += part[k]; for (uint b = i; b < n; b += 1024) if (s[b] > lo) o[before++] = int(b);
+  c = 0; for (uint b = i; b < n; b += 1024) c += s[b] == lo; before = simd_prefix_exclusive_sum(c); all = simd_sum(c); threadgroup_barrier(mem_flags::mem_threadgroup); if (l == 0) part[sg] = all; threadgroup_barrier(mem_flags::mem_threadgroup);   // equals of the last one, as many as are missing
+  before += above; for (uint k = 0; k < sg; k++) before += part[k]; for (uint b = i; b < n; b += 1024) if (s[b] == lo) { if (before < TOP) o[before] = int(b); before++; }
+"""
+PICK = mx.fast.metal_kernel(name="best", input_names=["scores", "ends"], output_names=["out"], source=BEST)
+def best(scores, ends, top=512):
+    """The blocks with the best scores for every token; scores: T, blocks, float32, none below 0; ends: T, how many tokens each one sees."""
+    T = scores.shape[0]; return PICK(inputs=[scores, ends.astype(mx.int32)], template=[("TOP", top)], grid=(1024, T, 1), threadgroup=(1024, 1, 1), output_shapes=[(T, top)], output_dtypes=[mx.int32])[0]
