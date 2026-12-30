@@ -165,7 +165,8 @@ constant bool ONE [[function_constant(4)]];   // the shared expert: its own weig
 kernel void exp_in(device const uint* gw [[buffer(0)]], device const bf* gs [[buffer(1)]], device const bf* gb [[buffer(2)]], device const uint* uw [[buffer(3)]], device const bf* us [[buffer(4)]], device const bf* ub [[buffer(5)]],
                    device const bf* x [[buffer(6)]], volatile coherent(system) device const uint* slots [[buffer(7)]], device bf* out [[buffer(8)]],
                    uint3 g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
-  uint e = ONE ? 0 : g.y, slot = ONE ? 0 : slots[g.z * 8 + e], row = g.x * 16 + sg * 4; ulong wo = (ulong(slot) * 512 + row) * 256 + l * 2, so = (ulong(slot) * 512 + row) * 32 + l / 4; gw += wo; uw += wo; gs += so; gb += so; us += so; ub += so;
+  uint e = ONE ? 0 : g.y, slot = ONE ? 0 : slots[g.z * 8 + e], row = g.x * 16 + sg * 4; if (slot == 0xffffffffu) return;   // an empty chair
+  ulong wo = (ulong(slot) * 512 + row) * 256 + l * 2, so = (ulong(slot) * 512 + row) * 32 + l / 4; gw += wo; uw += wo; gs += so; gb += so; us += so; ub += so;
   device const bf4* v = (device const bf4*)(x + g.z * 2048) + l * 4; float4 G = 0, U = 0;
   for (uint k = 0; k < 4; k++) {
     float4 a = float4(v[0]), b = float4(v[1]), c = float4(v[2]), d = float4(v[3]); float sum = dot(a + b + c + d, float4(1));
@@ -184,6 +185,7 @@ kernel void exp_out(device const uint* w [[buffer(0)]], device const bf* s [[buf
   uint row = g.x * 16 + sg * 4, t = g.y; float4 acc = 0;
   for (uint e = 0; e < 9; e++) {
     bool one = e == 8; device const bf4* v = (device const bf4*)(one ? a1 + t * 512 : a + (t * 8 + e) * 512) + l * 4; float4 p = float4(v[0]), q = float4(v[1]), c = float4(v[2]), d = float4(v[3]); float sum = dot(p + q + c + d, float4(1)), k = one ? sig(gate[t]) : share[t * 8 + e];
+    if (!one && slots[t * 8 + e] == 0xffffffffu) continue;
     ulong at = ulong(one ? 0 : slots[t * 8 + e]) * 2048 + row; device const uint* W = (one ? w1 : w) + at * 64 + l * 2; device const bf* S = (one ? s1 : s) + at * 8 + l / 4; device const bf* B = (one ? b1 : b) + at * 8 + l / 4;
     for (uint r = 0; r < 4; r++) { uint m = W[r * 64], n = W[r * 64 + 1]; acc[r] += k * (float(S[r * 8]) * (dot(lo4(m), p) + dot(hi4(m), q) + dot(lo4(n), c) + dot(hi4(n), d)) + float(B[r * 8]) * sum); }
   }

@@ -15,7 +15,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 typedef std::string str; typedef uint16_t u16;
-enum { LAYERS = 40, EXPERTS = 256, D = 2048, H = 8192, TM = 8, RING = 40, BUDGET = 512 };
+enum { LAYERS = 40, EXPERTS = 256, D = 2048, H = 8192, TM = 8, RING = 40, BUDGET = 512 }; const uint32_t NOBODY = 0xffffffff;
 struct Arg { id<MTLBuffer> b; size_t o; Arg at(size_t n) const { return {b, o + n}; } char* p() const { return (char*)b.contents + o; } };
 struct Mat { Arg w, s, b; int K, N, bits; };
 struct Pass { uint32_t T, L, prev, cap, b0, peek, pad[2]; };
@@ -38,7 +38,7 @@ struct Core {
   Mat pkey, pval; Arg pconv, pnk, pnq, pnc; 
   // pool
   int nslots; int32_t *where, *owner; int64_t *stamp, *clock; int fds[LAYERS]; std::atomic<int>* pending; size_t bytes[9], expert = 0; double* stat;
-  struct Job { int layer, e, slot; }; std::deque<Job> jobs; std::mutex mu; std::condition_variable cv; std::vector<std::thread> threads; bool stop = false; std::atomic<int> bad{0};
+  struct Job { int layer, e, slot; }; std::deque<Job> jobs; int urgent = 0; std::mutex mu; std::condition_variable cv; std::vector<std::thread> threads; bool stop = false; std::atomic<int> bad{0};
   std::vector<std::pair<float, int>> order; float* use_;
 
   id<MTLComputePipelineState> pipe(const str& name, id<MTLLibrary> lib, const str& fn, MTLFunctionConstantValues* c = nil) {
@@ -166,40 +166,45 @@ struct Core {
   // ---- the pool
   void worker() {
     for (;;) {
-      Job j; { std::unique_lock<std::mutex> k(mu); cv.wait(k, [&] { return stop || !jobs.empty(); }); if (stop) return; j = jobs.front(); jobs.pop_front(); }
+      Job j; { std::unique_lock<std::mutex> k(mu); cv.wait(k, [&] { return stop || !jobs.empty(); }); if (stop) return; j = jobs.front(); jobs.pop_front(); if (urgent) urgent--; }
       struct iovec v[9]; for (int k = 0; k < 9; k++) v[k] = {pool[k].p() + size_t(j.slot) * bytes[k], bytes[k]};
       if (preadv(fds[j.layer], v, 9, off_t(j.e) * expert) != ssize_t(expert)) bad = 1; pending[j.slot].store(0, std::memory_order_release);
     }
   }
   float worth(int e) { return use_[e] + .4f * use_[e + LAYERS * EXPERTS] + .05f * use_[e + 2 * LAYERS * EXPERTS]; }   // uses in the last 2, 20 and 200 tokens
-  void bring(int l, const std::vector<int>& miss) {
+  void bring(int l, const std::vector<int>& miss, bool guest = false) {   // guests: nobody waits for them, they go to the end of the queue and only push out what is worth less
     order.clear(); int64_t safe = *clock - 4; for (int s = 0; s < nslots; s++) if (!pending[s].load(std::memory_order_relaxed) && stamp[s] < safe) { int e = owner[s]; order.push_back({e < 0 ? -1.f : worth(e), s}); }
-    std::nth_element(order.begin(), order.begin() + miss.size() - 1, order.end()); { std::lock_guard<std::mutex> k(mu);
-      for (size_t i = 0; i < miss.size(); i++) { int s = order[i].second; if (owner[s] >= 0) where[owner[s]] = -1; owner[s] = l * EXPERTS + miss[i]; where[owner[s]] = s; stamp[s] = *clock; pending[s] = 1; jobs.push_back({l, miss[i], s}); } } cv.notify_all(); stat[1] += miss.size();
+    std::partial_sort(order.begin(), order.begin() + miss.size(), order.end()); int n = 0; { std::lock_guard<std::mutex> k(mu);
+      for (int e : miss) { if (guest && worth(l * EXPERTS + e) <= invite * order[n].first) continue; int s = order[n++].second; if (owner[s] >= 0) where[owner[s]] = -1; owner[s] = l * EXPERTS + e; where[owner[s]] = s; stamp[s] = *clock; pending[s] = 1; if (guest) jobs.push_back({l, e, s}); else jobs.insert(jobs.begin() + urgent++, {l, e, s}); } }
+    if (n) cv.notify_all(); stat[guest ? 10 : 1] += n;
   }
   template <class F> bool until(F f) { double t = 0; for (int n = 0; !f(); n++) { if (n > 200) { __asm__ volatile("wfe"); if (n % 4096 == 0) { if (!t) t = now_ms(); else if (now_ms() - t > 30000 || bad) return false; } } } return true; }
-  void uniq(std::vector<int>& v) { std::sort(v.begin(), v.end()); v.erase(std::unique(v.begin(), v.end()), v.end()); }
+  void uniq(std::vector<int>& v) { std::sort(v.begin(), v.end()); v.erase(std::unique(v.begin(), v.end()), v.end()); if (!v.empty() && v[0] < 0) v.erase(v.begin()); }   // without the empty chairs
   // which experts the router wants and with what weights; the missing ones are ordered. True: all are here
   std::vector<int> wanted; 
-  // The eight best of a token. With `slack` > 0 an expert that is not in memory gives way to the best one that is, if their scores differ by less than that:
-  // such ties are decided by rounding anyway. asked: the uses that count for the pool go to the experts the router named first.
-  float slack = 0;
-  void choose(int l, const volatile float* z, int* out, bool asked) {
-    int n = slack > 0 ? 32 : 8; std::pair<float, int> v[EXPERTS]; for (int i = 0; i < EXPERTS; i++) v[i] = {-z[i], i}; std::partial_sort(v, v + n, v + EXPERTS); auto at = [&](int k) { return where[l * EXPERTS + v[k].second]; };
-    if (asked) for (int j = 0; j < 8; j++) for (int k = 0; k < 3; k++) use_[(k * LAYERS + l) * EXPERTS + v[j].second] += 1;
-    int next = 8; for (int j = 7; j >= 0; j--) if (slack > 0 && at(j) < 0) { while (next < n && (at(next) < 0 || pending[at(next)].load())) next++; if (next < n && v[next].first - v[j].first < slack) { v[j] = v[next++]; stat[8] += asked; } }
-    for (int j = 0; j < 8; j++) out[j] = v[j].second;
+  // The eight best of a token and their shares. An expert that is not in memory and has a small say is not waited for: its chair stays empty (-1, share 0).
+  // Nobody stands in for it: the answers of two experts have nothing in common (cosine 0.01), so a neighbour in its place errs 1.7 times more than nobody (studies/portrait.py).
+  // slack: how much may be missing in one layer for one token, the root of the sum of squared shares; 0: every expert is waited for. Eight equal ones have 0.125 each.
+  // An absent one is fetched for the next time if it is worth `invite` times more than the one that would leave for it.
+  float slack[LAYERS] = {}, ease[TM] = {1, 1, 1, 1, 1, 1, 1, 1}, invite = 4;   // ease: the slack of each token of the pass times this
+  std::vector<int> guests;
+  void choose(int l, int t, const volatile float* z, int* out, float* sh) {
+    std::pair<float, int> v[EXPERTS]; for (int i = 0; i < EXPERTS; i++) v[i] = {-z[i], i}; std::partial_sort(v, v + 8, v + EXPERTS); float e[8], sum = 0, gone = 0, may = slack[l] * ease[t]; may *= may; for (int j = 0; j < 8; j++) sum += e[j] = std::exp(v[0].first - v[j].first);
+    for (int j = 7; j >= 0; j--) {
+      int x = v[j].second, s = where[l * EXPERTS + x]; float p = e[j] / sum; if (sh) for (int k = 0; k < 3; k++) use_[(k * LAYERS + l) * EXPERTS + x] += 1;
+      if (may > 0 && (s < 0 || pending[s].load()) && gone + p * p <= may) { gone += p * p; if (sh) { stat[8]++; if (s < 0) guests.push_back(x); } x = -1; p = 0; }
+      out[j] = x; if (sh) sh[j] = p;
+    }
   }
   bool order_all(int l, const volatile float* z, int T) {
-    std::vector<int> u, miss; wanted.resize(T * 8); float* sh = (float*)share.p() + l * 64;
-    for (int t = 0; t < T; t++) { int* r = &wanted[t * 8]; const volatile float* v = z + t * EXPERTS; choose(l, v, r, true); float m = -INFINITY, sum = 0, e[8]; for (int j = 0; j < 8; j++) m = std::max(m, float(v[r[j]])); for (int j = 0; j < 8; j++) sum += e[j] = std::exp(v[r[j]] - m); for (int j = 0; j < 8; j++) sh[t * 8 + j] = e[j] / sum; }
+    std::vector<int> u, miss; wanted.resize(T * 8); guests.clear(); for (int t = 0; t < T; t++) choose(l, t, z + t * EXPERTS, &wanted[t * 8], (float*)share.p() + l * 64 + t * 8);
     u = wanted; uniq(u); ++*clock; stat[0] += u.size(); for (int e : u) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); }
-    if (!miss.empty()) bring(l, miss); return here(l);
+    if (!miss.empty()) bring(l, miss); if (!guests.empty() && invite > 0) { uniq(guests); std::vector<int> g; for (int e : guests) if (where[l * EXPERTS + e] < 0) g.push_back(e); if (!g.empty()) bring(l, g, true); } return here(l);
   }
-  bool here(int l) { for (int e : wanted) if (pending[where[l * EXPERTS + e]].load(std::memory_order_acquire) > 0) return false; return true; }
-  void place(int l) { uint32_t* sl = (uint32_t*)slots.p() + l * 64; for (size_t i = 0; i < wanted.size(); i++) sl[i] = where[l * EXPERTS + wanted[i]]; }
+  bool here(int l) { for (int e : wanted) if (e >= 0 && pending[where[l * EXPERTS + e]].load(std::memory_order_acquire) > 0) return false; return true; }
+  void place(int l) { uint32_t* sl = (uint32_t*)slots.p() + l * 64; for (size_t i = 0; i < wanted.size(); i++) sl[i] = wanted[i] < 0 ? NOBODY : where[l * EXPERTS + wanted[i]]; }
   void look_ahead(int l, const volatile float* z, int T) {   // what the run ahead has named
-    std::vector<int> u(T * 8), miss; for (int k = 0; k < T * EXPERTS; k++) if (!std::isfinite(z[k])) return; for (int t = 0; t < T; t++) choose(l, z + t * EXPERTS, &u[t * 8], false); uniq(u); for (int e : u) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); } if (!miss.empty()) { bring(l, miss); stat[3] += miss.size(); }
+    std::vector<int> u(T * 8), miss; for (int k = 0; k < T * EXPERTS; k++) if (!std::isfinite(z[k])) return; for (int t = 0; t < T; t++) choose(l, t, z + t * EXPERTS, &u[t * 8], nullptr); uniq(u); for (int e : u) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); } if (!miss.empty()) { bring(l, miss); stat[3] += miss.size(); }
   }
   int step(const u16* emb, const u16* ng, int T, uint32_t keep) {
     @autoreleasepool {
@@ -218,8 +223,8 @@ struct Core {
         if (ok && order_all(i, (float*)orouter.p() + size_t(i) * TM * EXPERTS, T)) { place(i); seq(fready)->store(tag + i, std::memory_order_seq_cst); seq(fanswer)->store(tag + i, std::memory_order_seq_cst); continue; }
         if (ok) {
           double t = now_ms(); stat[2]++; uint32_t* arg = (uint32_t*)args.p() + i * 32 * 3; auto& p = plan[i];
-          if (!p.empty()) { uint32_t* sl = (uint32_t*)slots2.p() + i * 64; float *s2 = (float*)share2.p() + i * 64, *sh = (float*)share.p() + i * 64; int safe = 0; while (pending[safe].load() || stamp[safe] > *clock) safe++;   // the GPU must not look at a slot that the SSD is filling: it would remember old bytes
-            for (size_t k = 0; k < wanted.size(); k++) { int s = where[i * EXPERTS + wanted[k]]; bool in = !pending[s].load(); sl[k] = in ? s : safe; s2[k] = in ? sh[k] : 0; } for (size_t k = 0; k < p.size(); k++) { arg[3 * k] = uint32_t(p[k].width); arg[3 * k + 1] = uint32_t(p[k].height); arg[3 * k + 2] = uint32_t(p[k].depth); } }
+          if (!p.empty()) { uint32_t* sl = (uint32_t*)slots2.p() + i * 64; float *s2 = (float*)share2.p() + i * 64, *sh = (float*)share.p() + i * 64; // the GPU must not look at a slot that the SSD is filling: it would remember old bytes
+            for (size_t k = 0; k < wanted.size(); k++) { int s = wanted[k] < 0 ? -1 : where[i * EXPERTS + wanted[k]]; bool in = s >= 0 && !pending[s].load(); sl[k] = in ? s : NOBODY; s2[k] = in ? sh[k] : 0; } for (size_t k = 0; k < p.size(); k++) { arg[3 * k] = uint32_t(p[k].width); arg[3 * k + 1] = uint32_t(p[k].height); arg[3 * k + 2] = uint32_t(p[k].depth); } }
           seq(fanswer)->store(tag + i, std::memory_order_seq_cst); ok = until([&] { peek(i + 1); return here(i); }); for (size_t k = 0; k < p.size() * 3; k++) arg[k] = 0;   // it is here: what is left of the run ahead is not needed
           place(i); seq(fready)->store(tag + i, std::memory_order_seq_cst); stat[4] += now_ms() - t;
         }
@@ -297,7 +302,8 @@ int core_ready(Core* c) {
   }
 }
 void core_ahead(Core* c, int on) { c->ahead = on; }
-void core_home(Core* c, float d) { c->slack = d; }
+void core_home(Core* c, const float* d, float invite) { memcpy(c->slack, d, sizeof c->slack); c->invite = invite; }
+void core_ease(Core* c, const float* e) { memcpy(c->ease, e, sizeof c->ease); }
 int core_guess(Core* c, const u16* emb, int T, int name, float* sure) { return c->guess(emb, T, name, sure); }
 int core_past(Core* c, const u16* streams, const u16* emb, int N) { return c->past(streams, emb, N); }
 void core_prof(Core* c, int on) { c->prof = on; c->spent.clear(); }

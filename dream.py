@@ -182,7 +182,7 @@ class Maths(Qwen4ExpBatchInvariantForward):
     def back(self, core, x, h, w, slots, s, shared): return self._inject((self._switch_glu(core, x, slots) * s[..., None]).sum(axis=-2) + shared, h, w)
 
 class Engine:
-    home = float(os.environ.get("HOME_RULE", 0.2))   # how much worse an expert that is in memory may score to take the place of one that is not; 0: never
+    home = float(os.environ.get("HOME_RULE", 0.09))   # how much of the experts' say may be missing in a layer rather than waited for, see choose() in core.mm; 0: every expert is waited for, bit for bit the model
     dare, sure = int(os.environ.get("DARE", 1)), float(os.environ.get("SURE", .3))   # how many tokens the look-ahead head may propose, and how sure it must be of all of them together
     trust = int(os.environ.get("TRUST", 3))   # an echo longer than this needs no word of the head
     def __init__(self, home=HOME, gb=4.0):
