@@ -8,7 +8,7 @@ Reading uses mlx-vlm's layers; the pool, the ride, the loop and the Metal core t
 
   dream.py pack MODEL OUT      MLX build of the model -> files laid out for this engine
 """
-import concurrent.futures as cf, ctypes, fcntl, glob, json, mmap, os, struct, sys, time
+import collections, concurrent.futures as cf, ctypes, fcntl, glob, json, mmap, os, struct, sys, threading, time, types
 import mlx.core as mx, mlx.nn as nn, numpy as np
 from mlx_vlm.models.cache import ArraysCache
 from mlx_vlm.models.qwen4_exp import language, ple_storage
@@ -18,7 +18,7 @@ from mlx_vlm.models.switch_layers import QuantizedSwitchLinear, SwitchGLU
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~/.cache/dream-engine/qwen4-35b-a3b-4bit-half")   # scales and biases in float16: an M2 has no bfloat16 in hardware
-EXPERTS, LAYERS, STEP, BLOCK, SMALL, TAIL = 256, 40, 512, 8, 256, 256
+EXPERTS, LAYERS, STEP, BLOCK, SMALL, TAIL = 256, 40, 512, 8, 100, 256; WIDE = 2048; AHEAD = 1
 # one expert on the disk: three matrices, each with its scales and biases, one after another, whole pages
 PARTS = [(p, k) for p in ("gate_proj", "up_proj", "down_proj") for k in ("weight", "scales", "biases")]
 SHAPE = {"gate_proj": (512, 2048), "up_proj": (512, 2048), "down_proj": (2048, 512)}
@@ -110,7 +110,7 @@ class Pool:
     def __init__(self, home, slots):
         self.fd = [os.open(f"{home}/experts/{i:02d}.bin", os.O_RDONLY) for i in range(LAYERS)]
         for f in self.fd: fcntl.fcntl(f, fcntl.F_NOCACHE, 1)
-        self.clock = np.full(1, 100, np.int64); self.use = np.zeros((3, LAYERS * EXPERTS), np.float32); self.io = cf.ThreadPoolExecutor(12); self.ahead = cf.ThreadPoolExecutor(1); self.zero(); self.take(slots)
+        self.clock = np.full(1, 100, np.int64); self.use = np.zeros((3, LAYERS * EXPERTS), np.float32); self.io = cf.ThreadPoolExecutor(12); self.copies = cf.ThreadPoolExecutor(4); self.gate = threading.Condition(); self.zero(); self.take(slots)
     def take(self, slots):
         self.n = slots; assert slots >= self.BELT + 256
         raw = [mx.zeros((slots, *d), mx.uint32 if k == "weight" else mx.uint16) for d, (_, k) in zip(DIMS, PARTS)]; mx.eval(raw)
@@ -126,7 +126,7 @@ class Pool:
     def now(self): return int(self.clock[0])
     @now.setter
     def now(self, v): self.clock[0] = v
-    def zero(self): self.asked = self.missed = 0; self.wait = 0.0
+    def zero(self): self.asked = self.missed = self.carried = 0; self.wait = 0.0
     def core(self, a, b):
         g = SwitchGLU.__new__(SwitchGLU); nn.Module.__init__(g); g.num_experts = EXPERTS; g.activation = SwitchGLU.__init__.__defaults__[0]
         for j, p in enumerate(SHAPE):
@@ -151,21 +151,63 @@ class Pool:
             t = time.perf_counter(); k = miss.size; w = self.worth(); v = np.where(self.owner < 0, -1.0, w[self.owner]); v[self.stamp >= self.now - 2] = np.inf; v = np.argpartition(v, k - 1)[:k]
             self.drop(v); self.give(layer, miss, v); self.stamp[v] = self.now; self.missed += k; list(self.io.map(self.whole, [(layer, int(e), int(p)) for e, p in zip(miss, v)])); self.wait += time.perf_counter() - t
         return self.where[layer][idx]
-    # reading: whole layers on the belt
-    def load(self, layer, side):
-        lo = side * EXPERTS; self.drop(np.arange(lo, lo + EXPERTS)); list(self.io.map(self.whole, [(layer, e, lo + e) for e in range(EXPERTS)], chunksize=2))
-    def keep(self, layer, side, routes):
+    def load(self, layer, side): lo = side * EXPERTS; self.drop(np.arange(lo, lo + EXPERTS)); list(self.io.map(self.whole, [(layer, e, lo + e) for e in range(EXPERTS)], chunksize=2))   # a whole layer, for studies
+    # reading: a layer's experts come onto its side of the belt, those the router has asked for first, the others by their worth while there is time; what the pool holds is copied, not read again. The GPU gets the belt and not the pool: MLX has a kernel three times as quick for sorted rows, but only when there are 4 rows for every expert it is shown
+    def start(self): self.drop(np.arange(self.BELT)); self.belt, self.planned, self.reached = [None, None], 0, -1
+    def go_on(self, at=None):
+        """The next layer may come when this one is here and the one before is done with. at: the layer that is computed now."""
+        with self.gate:
+            if at is not None: self.reached = at
+            n = self.planned
+            if n >= LAYERS or n > self.reached + 1 or n and (self.belt[(n - 1) % 2].queue or self.belt[(n - 1) % 2].moving): return
+            side = n % 2; self.still(side); w = self.worth()[n * EXPERTS:(n + 1) * EXPERTS]
+            self.belt[side] = b = types.SimpleNamespace(layer=n, had=self.where[n].copy(), here=np.zeros(EXPERTS, bool), queue=collections.deque(np.argsort(-w, kind="stable").tolist()), moving=0, cond=threading.Condition(), lost=None)
+            self.planned = n + 1; self.gate.notify_all()
+        for _ in range(12): self.io.submit(self.carry, b)
+    def still(self, side):   # nothing is on its way to this side any more
+        if b := self.belt[side]:
+            with b.cond: b.cond.wait_for(lambda: not b.moving)
+    def carry(self, b):
+        while True:
+            with b.cond:
+                if not b.queue: break
+                e = b.queue.popleft(); b.moving += 1
+            try:
+                to, old = b.layer % 2 * EXPERTS + e, b.had[e]
+                if old < 0: self.whole((b.layer, e, to)); self.carried += 1
+                else:
+                    for m in self.mem: m[to] = m[old]
+            except Exception as x: b.lost = x
+            with b.cond: b.here[e] = True; b.moving -= 1; b.cond.notify_all()
+        self.go_on()
+    def ask(self, layer, indices, last):
+        """Wait until the experts these tokens go to are here. last: no more tokens will ask in this layer."""
+        with self.gate: self.gate.wait_for(lambda: self.planned > layer)
+        b = self.belt[layer % 2]
+        if not b.here.all():   # else no need to stop the GPU for the names
+            u = np.unique(np.array(indices)); t = time.perf_counter()
+            with b.cond: now = {int(e) for e in u if not b.here[e]}; q = b.queue; b.queue = collections.deque([e for e in q if e in now] + ([] if last else [e for e in q if e not in now])); b.cond.wait_for(lambda: b.here[u].all())
+            self.wait += time.perf_counter() - t
+        if b.lost: raise b.lost
+        self.go_on(); return self.belts[layer % 2]
+    def keep(self, layer, routes):
         """After a layer was read: its most wanted experts move from the belt into the pool for the writing."""
-        self.used(layer, routes); lo = side * EXPERTS; w = self.worth()[layer * EXPERTS:(layer + 1) * EXPERTS]; best = np.argsort(-w, kind="stable")[:(self.n - self.BELT) // LAYERS]; best = best[w[best] > 0]; new = best[self.where[layer, best] < 0]
-        if new.size:
-            v = np.where(self.owner < 0, -1.0, self.worth()[self.owner]); v[:self.BELT] = np.inf; mine = self.where[layer, best]; v[mine[mine >= 0]] = np.inf; v = np.argpartition(v, new.size - 1)[:new.size]; self.drop(v)
-            list(self.io.map(lambda p: [m.__setitem__(int(p[1]), m[lo + int(p[0])]) for m in self.mem], zip(new, v))); self.give(layer, new, v); self.stamp[v] = self.now
+        self.used(layer, routes); side = layer % 2; b = self.belt[side]; w = self.worth()[layer * EXPERTS:(layer + 1) * EXPERTS]; best = np.argsort(-w, kind="stable")[:(self.n - self.BELT) // LAYERS]; best = best[(w[best] > 0) & b.here[best]]
+        with self.gate:   # the next layer counts on what it has found in the pool
+            new = best[self.where[layer, best] < 0]; n = self.belt[1 - side]
+            if not new.size: return
+            v = np.where(self.owner < 0, -1.0, self.worth()[self.owner]); v[:self.BELT] = np.inf; mine = self.where[layer, best]; v[mine[mine >= 0]] = np.inf
+            if n and n.layer == layer + 1: v[n.had[n.had >= 0]] = np.inf
+            v = np.argpartition(v, new.size - 1)[:new.size]; self.drop(v); self.give(layer, new, v); self.stamp[v] = self.now
+        list(self.copies.map(lambda p: [m.__setitem__(int(p[1]), m[side * EXPERTS + int(p[0])]) for m in self.mem], zip(new, v)))
+    def stop(self):   # the last two layers are still on the belt: use them
+        for side in (0, 1): self.still(side); b = self.belt[side]; e = np.flatnonzero(b.here & (self.where[b.layer] < 0)); self.give(b.layer, e, side * EXPERTS + e); self.stamp[side * EXPERTS + e] = 1
 
 class Switch(nn.Module):
     """Stands where the 256 experts of a layer were."""
-    def __init__(self, pool, layer): super().__init__(); self._pool, self._layer, self._belt, self._seen = pool, layer, None, []
+    def __init__(self, pool, layer): super().__init__(); self._pool, self._layer, self._seen, self._last = pool, layer, None, True   # _seen: the choices of the router while a long text is read
     def __call__(self, x, indices, *a, **k):
-        if self._belt is not None: self._seen.append(indices); return self._pool.belts[self._belt](x, indices, *a, **k)
+        if self._seen is not None: self._seen.append(indices); return self._pool.ask(self._layer, indices, self._last)(x, indices, *a, **k)
         return self._pool.all(x, mx.array(self._pool.need(self._layer, np.array(indices))), *a, **k)
 
 # ---------------------------------------------------------------- the engine
@@ -191,6 +233,21 @@ def sysctl(name): v, n = ctypes.c_int(0), ctypes.c_size_t(4); LIBC.sysctlbyname(
 def spare(): return (sysctl("kern.memorystatus_level") / 100 - .3) * RAM   # gigabytes to take before less than 30% of the memory is left for others; below 0: to give back
 def tight(): return sysctl("kern.memorystatus_vm_pressure_level") > 1   # macOS itself says that memory is short
 
+class Norm(language.Qwen4ExpRMSNorm):
+    """The norm of the four streams, 2,048 numbers each: the model's formula in one kernel of our own, 1.4 ms down to 0.3 for 512 tokens."""
+    kernel = mx.fast.metal_kernel(name="streams", input_names=["x", "w", "eps"], output_names=["y"], source="""
+        uint r = threadgroup_position_in_grid.x, i = thread_position_in_threadgroup.x * 2; auto a = (device const half4*)(x + r * 2048), g = (device const half4*)(w + r % 4 * 2048); auto o = (device half4*)(y + r * 2048);
+        float4 u = float4(a[i]), v = float4(a[i + 1]); threadgroup float part[64]; part[simdgroup_index_in_threadgroup] = simd_sum(dot(u, u) + dot(v, v)); threadgroup_barrier(mem_flags::mem_threadgroup);
+        float s = 0; for (uint k = 0; k < simdgroups_per_threadgroup; k++) s += part[k]; s = rsqrt(s / 2048 + eps[0]); o[i] = half4(u * s * (1 + float4(g[i]))); o[i + 1] = half4(v * s * (1 + float4(g[i + 1])));""")
+    def __call__(self, x):
+        if x.dtype != mx.float16 or x.shape[-1] != 8192 or self.group_size != 2048: return super().__call__(x)
+        return self.kernel(inputs=[x, self.weight, mx.array([self.eps])], grid=(256 * (x.size // 2048), 1, 1), threadgroup=(256, 1, 1), output_shapes=[x.shape], output_dtypes=[mx.float16])[0]
+def branch(part, h, *a, **k): x, rest, w = part[0](h); y = part[1](x, *a, **k); return rest + (y[..., None, :] * w[..., None]).reshape(*rest.shape)
+def first(l, h, ids, mask, cache):   # the two halves of the model's own layer
+    if "ple" in l: h = h + l.ple(h, ids, cache, mask)
+    return branch((l.attn_hyper_connection, l.linear_attn if l.is_linear else l.self_attn), h, mask=mask, cache=cache, **({} if l.is_linear else {"position_ids": None}))
+def second(l, h): return branch((l.mlp_hyper_connection, l.mlp), h)
+
 class Engine:
     QUICK = 0.09   # the setting for `--quick`
     home = float(os.environ.get("HOME_RULE", 0))   # how much of the experts' say may be missing in a layer rather than waited for, see choose() in core.mm; 0: every expert is waited for, bit for bit the model
@@ -203,6 +260,7 @@ class Engine:
         self.cfg = c = TextConfig(**{**{k: v for k, v in ix["text_config"].items() if v is not None and k in TextConfig.__dataclass_fields__}, "ple_storage": {"manifest": f"{home}/table.json"}})
         self.pool = Pool(home, max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.lm = lm = LanguageModel(c)
         for i, l in enumerate(lm.model.layers): l.mlp.switch_mlp = Switch(self.pool, i)
+        for l in lm.model.layers: l.attn_hyper_connection.hc_norm.__class__ = l.mlp_hyper_connection.hc_norm.__class__ = Norm
         lm.model.embed_tokens = self.embed = Rows(f"{home}/embed.safetensors"); lm.set_dtype(mx.float16)
         nn.quantize(lm, group_size=64, bits=4, class_predicate=lambda p, x: isinstance(x, nn.Linear) and ({"group_size": 64, "bits": 8} if p.endswith(("mlp.gate", "shared_expert_gate")) else True))
         self.dense, self.names, self.offsets, w = one_block(f"{home}/dense.safetensors"); lm.load_weights(w); lm.eval(); mx.eval(lm.parameters()); self.layers, self.mixer = lm.model.layers, lm.model.hyper_connection_mixer
@@ -221,23 +279,23 @@ class Engine:
     def read(self, ids, state, tick=None):
         """The text goes through the model; returns the last hidden row."""
         ids = np.asarray(ids, np.int64)[None]; T = ids.shape[1]; pool = self.pool; belt = T > SMALL
-        h = mx.tile(self.embed(ids), (1, 1, self.cfg.hc_count)); ids = mx.array(ids); nxt = pool.ahead.submit(pool.load, 0, 0) if belt else None
+        h = mx.tile(self.embed(ids), (1, 1, self.cfg.hc_count)); ids = mx.array(ids)
+        if belt: pool.start()
         for i, (l, c) in enumerate(zip(self.layers, state)):
-            sw = l.mlp.switch_mlp; side = i % 2
-            if belt:
-                t = time.perf_counter(); nxt.result(); pool.wait += time.perf_counter() - t; sw._belt = side; sw._seen = []
-                if i + 1 < LAYERS: nxt = pool.ahead.submit(pool.load, i + 1, 1 - side)
+            sw = l.mlp.switch_mlp
+            if belt: pool.go_on(i); sw._seen = []
             out = []
-            for a in range(0, T, STEP):
-                x = h[:, a:a + STEP]; x = l(x, ids[:, a:a + STEP], "causal" if x.shape[1] > 1 and not l.is_linear else None, c, None); mx.eval(x, c.state, sw._seen[-1:]); out.append(x)
+            for a in range(0, T, STEP):   # the first half of the layer: recurrence or attention
+                x = h[:, a:a + STEP]; x = first(l, x, ids[:, a:a + STEP], "causal" if x.shape[1] > 1 and not l.is_linear else None, c); out.append(x)
+                if T > STEP: mx.async_eval(x, c.state); mx.eval(out[-1 - AHEAD:-AHEAD])   # the GPU always has the next piece, the memory holds few
+            h = out[0] if len(out) == 1 else mx.concatenate(out, axis=1); out = []
+            for a in range(0, T, WIDE): sw._last = a + WIDE >= T; x = second(l, h[:, a:a + WIDE]); mx.eval(x, c.state, (sw._seen or [])[-1:]); out.append(x)   # the second: experts, cheaper in wide pieces
             h = out[0] if len(out) == 1 else mx.concatenate(out, axis=1); del out, x
             if belt:
-                s = np.concatenate([np.array(q).reshape(-1, 8) for q in sw._seen]); sw._belt, sw._seen = None, []; pool.now += 1; pool.keep(i, side, s)
+                s = np.concatenate([np.array(q).reshape(-1, 8) for q in sw._seen]); sw._seen = None; pool.now += 1; pool.keep(i, s)
             if tick: tick(i, h)
         if T == 0: raise ValueError("nothing to read")
-        if belt:   # the last two layers are still on the belt: use them
-            for i in (LAYERS - 2, LAYERS - 1):
-                e = np.flatnonzero(pool.where[i] < 0); pool.give(i, e, i % 2 * EXPERTS + e); pool.stamp[i % 2 * EXPERTS + e] = 1
+        if belt: pool.stop()
         if self.head: self.tail = ids[0, -TAIL:].tolist(), np.array(h[0, -TAIL:].astype(mx.float16).view(mx.uint16))   # what the look-ahead head will see of the text
         out = self.mixer(h[:, -1:]); mx.eval(out); del h; mx.clear_cache(); return out
     def close(self):
