@@ -71,9 +71,9 @@ struct Core {
     if (planning < 0) { [enc dispatchThreadgroups:MTLSizeMake(x, y, z) threadsPerThreadgroup:MTLSizeMake(t, t2, 1)]; return; }
     auto& p = plan[planning]; [enc dispatchThreadgroupsWithIndirectBuffer:args.b indirectBufferOffset:args.o + (planning * ARGS + p.size()) * 12 threadsPerThreadgroup:MTLSizeMake(t, t2, 1)]; p.push_back(MTLSizeMake(x, y, z));
   }
-  void mul(const Mat& m, Arg x, Arg y, int T) {   // up to four tokens read the weights together
+  void mul(const Mat& m, Arg x, Arg y, int T, bool bend = false) {   // up to four tokens read the weights together
     bind({m.w, m.s, m.b}); val32(m.K, 5); val32(m.N, 6);
-    for (int t = 0; t < T; t += 4) { int n = std::min(4, T - t); auto& p = p_mul[m.bits == 8][n]; if (!p) p = special("mul_many", false, false, 0, m.bits == 8, false, n); use(p); bind({x.at(size_t(t) * m.K * 2), y.at(size_t(t) * m.N * 2)}, 3); go(m.N / 8, 1, 1, 64); }
+    for (int t = 0; t < T; t += 4) { int n = std::min(4, T - t); auto& p = p_mul[bend][m.bits == 8][n]; if (!p) p = special("mul_many", false, bend, 0, m.bits == 8, false, n); use(p); bind({x.at(size_t(t) * m.K * 2), y.at(size_t(t) * m.N * 2)}, 3); go(m.N / 8, 1, 1, 64); }
   }
   id<MTLComputePipelineState> special(const char* fn, bool add, bool two, uint32_t rk, bool eight, bool one, uint32_t tt = 1) {   // a kernel with its constants
     MTLFunctionConstantValues* c = [MTLFunctionConstantValues new]; [c setConstantValue:&add type:MTLDataTypeBool atIndex:0]; [c setConstantValue:&two type:MTLDataTypeBool atIndex:1]; [c setConstantValue:&rk type:MTLDataTypeUInt atIndex:2]; [c setConstantValue:&eight type:MTLDataTypeBool atIndex:3]; [c setConstantValue:&one type:MTLDataTypeBool atIndex:4]; [c setConstantValue:&tt type:MTLDataTypeUInt atIndex:5];
@@ -83,7 +83,7 @@ struct Core {
     use(p_hc[add]); bind({from}); if (add) { bind({branch, inj}, 1); bind({to}, 5); } bind({norm, n}, 3); go(4, T, 1, 256);
   }
   id<MTLComputePipelineState> P(const char* fn) { return pipe(fn, own, fn); }
-  id<MTLComputePipelineState> p_hc[2], p_mul[2][5], p_few4, p_few8, p_mix[5], p_one[5], p_in[5], p_out[5], p_sum, p_pub, p_hold, p_prep, p_scan, p_rout, p_aprep, p_ablk, p_pick, p_att, p_pg, p_pa;
+  id<MTLComputePipelineState> p_hc[2], p_mul[2][2][5], p_few4, p_few8, p_mix[5], p_one[5], p_in[5], p_out[5], p_sum, p_pub, p_hold, p_prep, p_scan, p_rout, p_aprep, p_ablk, p_pick, p_att, p_pg, p_pa;
   void few(const Mat& m, Arg x, Arg y, int T) { use(m.bits == 8 ? p_few8 : p_few4); bind({m.w, m.s, m.b, x, y}); val32(m.N, 5); go(m.N, T, 1, 256); }
   template <class F> void fours(int T, F f) { for (int t = 0; t < T; t += 4) f(t, std::min(4, T - t)); }   // up to four tokens read the weights together
   void mix(const Hc& c, Arg dn, Arg normed, Arg out, const Pass& P) { bind({c.up.w, c.up.s, c.up.b}); fours(P.T, [&](int t, int n) { use(p_mix[n]); bind({dn.at(size_t(t) * 512), normed.at(size_t(t) * H * 2), out.at(size_t(t) * D * 2)}, 3); go(512, 1, 1, 128); }); }
@@ -92,7 +92,7 @@ struct Core {
   // attention or recurrent part and router of a layer; before it: hc_in has left the layer's normed state in n
   void front(Layer& l, const Way& w, const Pass& P) {
     int T = P.T, o = 1 - par; auto pass = [&](int at) { numbers(P, at); };
-    bar(); mul(l.a.down, n, d, T); few(l.a.inj, n, w.inj, T);
+    bar(); mul(l.a.down, n, d, T, true); few(l.a.inj, n, w.inj, T);
     bar(); mix(l.a, d, n, w.x, P);
     bar();
     if (l.lin) {
@@ -107,7 +107,7 @@ struct Core {
       if ((P.L + (later ? 2 * TM : 0) + T) / 4 > BUDGET) { bar(); use(p_pick); bind({IQ, l.BK, score, list}); pass(4); go(T, 1, 1, 1024); }
       bar(); use(p_att); bind({attz, l.K, l.V, list, bigq, atto}); pass(6); go(16, T, 1, 512); bar(); mul(l.o, atto, branch, T);
     }
-    bar(); hc_in(true, w.h, w.inj, w.h, l.m.norm, T); bar(); mul(l.m.down, n, d, T); if (P.peek < 2) few(l.m.inj, n, w.inj, T); bar(); mix(l.m, d, n, w.x, P); bar(); mul(l.gate, w.x, w.rl, T);
+    bar(); hc_in(true, w.h, w.inj, w.h, l.m.norm, T); bar(); mul(l.m.down, n, d, T, true); if (P.peek < 2) few(l.m.inj, n, w.inj, T); bar(); mix(l.m, d, n, w.x, P); bar(); mul(l.gate, w.x, w.rl, T);
   }
   void experts(Layer& l, const Arg* pool, const Way& w, Arg todo, Arg sl, Arg sh, int T) {   // sl: every expert of the pass once, its slot and who wants it; sh: its share for each token; todo: the same list with only those whose answers are not there yet
     bind({pool[0], pool[1], pool[2], pool[3], pool[4], pool[5], w.x, todo, w.a}); fours(T, [&](int t, int n) { use(p_in[n]); val32(t, 9); go(32, 8 * T, 1, 128); }); bar();
@@ -134,7 +134,7 @@ mul(l.sdown, w.a1, one, T); bind({pool[6], pool[7], pool[8], w.a, todo, w.said})
       }
       wait_for(fready, tag + i); bar(); experts(l, pool, real, rest.at(size_t(i) * LIST), slots.at(size_t(i) * LIST), share.at(size_t(i) * SHARES), T);
     }
-    bar(); hc_in(true, h, inj, h, mixer.norm, T); bar(); mul(mixer.down, n, d, T); bar(); mix(mixer, d, n, hidden, P); bar(); mul(head, hidden, logits, T);
+    bar(); hc_in(true, h, inj, h, mixer.norm, T); bar(); mul(mixer.down, n, d, T, true); bar(); mix(mixer, d, n, hidden, P); bar(); mul(head, hidden, logits, T);
   }
 
   // ---- the model's own look-ahead head: one more attention layer that sees the streams after the last layer and the token that follows, and names the token after it.
@@ -145,12 +145,12 @@ mul(l.sdown, w.a1, one, T); bind({pool[6], pool[7], pool[8], w.a, todo, w.said})
   }
   Pass head_pass(int T, uint32_t at) { return {uint32_t(T), at, 0, g.cap, at / 4, 0, 0, 0}; }
   void remember(Arg from, Arg emb, int T, uint32_t at) {   // tokens that only have to be seen by later ones: keys and values, nothing else
-    Pass P = head_pass(T, at); Layer& l = g.l; enter(from, emb, T); bar(); mul(l.a.down, n, d, T); bar(); mix(l.a, d, n, g.w.x, P); bar(); mul(l.k, g.w.x, z, T); mul(l.v, g.w.x, z.at(TM * 1024), T); mul(l.ix, g.w.x, z.at(TM * 2048), T); bar();
+    Pass P = head_pass(T, at); Layer& l = g.l; enter(from, emb, T); bar(); mul(l.a.down, n, d, T, true); bar(); mix(l.a, d, n, g.w.x, P); bar(); mul(l.k, g.w.x, z, T); mul(l.v, g.w.x, z.at(TM * 1024), T); mul(l.ix, g.w.x, z.at(TM * 2048), T); bar();
     use(p_aprep); bind({bigq, z, z.at(TM * 1024), z.at(TM * 2048), l.qn, l.kn, l.iqn, attz, l.K, l.V, IQ, l.IK}); [enc setBytes:&P length:sizeof P atIndex:12]; go(25, T, 1, 32); bar(); use(p_ablk); bind({l.IK, l.ikn, l.BK}); [enc setBytes:&P length:sizeof P atIndex:3]; go(T / 4 + 2, 1, 1, 32); bar();
   }
   void name_next(Arg from, Arg emb, uint32_t at) {
     Pass P = head_pass(1, at); Layer& l = g.l; enter(from, emb, 1); front(l, g.w, P); shared(l, g.w, 1); bar(); use(this->P("head_pick")); bind({g.w.rl, g.map, g.slots, g.share}); go(1, 1, 1, 1); bar(); experts(l, g.pool, g.w, g.slots, g.slots, g.share, 1);
-    bar(); hc_in(true, g.w.h, g.w.inj, g.w.h, g.mix.norm, 1); bar(); mul(g.mix.down, n, d, 1); bar(); mix(g.mix, d, n, g.hid, P); bar(); mul(g.words, g.hid, g.logits, 1);
+    bar(); hc_in(true, g.w.h, g.w.inj, g.w.h, g.mix.norm, 1); bar(); mul(g.mix.down, n, d, 1, true); bar(); mix(g.mix, d, n, g.hid, P); bar(); mul(g.words, g.hid, g.logits, 1);
   }
   bool run(void (^body)()) {
     if (fresh) { [home commit]; [home requestResidency]; fresh = false; } bool was = prof; prof = false; id<MTLCommandBuffer> cb = [queue commandBufferWithUnretainedReferences]; enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]; last = nil; body(); [enc endEncoding]; enc = nil; [cb commit]; [cb waitUntilCompleted]; prof = was;

@@ -46,11 +46,11 @@ kernel void hc_in(device const bf* h [[buffer(0)]], device const bf* branch [[bu
   float t = 0; for (uint i = 0; i < 8; i++) t += part[i]; float r = rsqrt(t / 2048 + EPS); a *= r; b *= r;
   device const bf4* u = (device const bf4*)(w0 + s); device bf4* z = (device bf4*)(n0 + at); z[0] = bf4(a * (1 + float4(u[0]))); z[1] = bf4(b * (1 + float4(u[1])));
 }
-// four streams -> one: x[k] = mean over s of sigmoid(up[s,k] . silu(d / 4)) * normed[s,k]
+// four streams -> one: x[k] = mean over s of sigmoid(up[s,k] . d) * normed[s,k]; the product that makes d has put it through silu(d / 4) already
 kernel void hc_mix(device const uint* w [[buffer(0)]], device const bf* sc [[buffer(1)]], device const bf* bi [[buffer(2)]], device const bf* d [[buffer(3)]], device const bf* normed [[buffer(4)]],
                    device bf* x [[buffer(5)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
   uint k = g * 4 + sg; float4 a[4], b[4], y[4]; float sum[4];
-  TOKENS { device const bf4* v = (device const bf4*)(d + t * 256 + l * 8); a[t] = silu(float4(v[0]) * 0.25f); b[t] = silu(float4(v[1]) * 0.25f); sum[t] = dot(a[t] + b[t], float4(1)); }
+  TOKENS { device const bf4* v = (device const bf4*)(d + t * 256 + l * 8); a[t] = float4(v[0]); b[t] = float4(v[1]); sum[t] = dot(a[t] + b[t], float4(1)); }
 #define STREAM(s, c) { uint row = s * 2048 + k, q = w[row * 32 + l]; float4 A = lo4(q), B = hi4(q); float S = sc[row * 4 + l / 8], Z = bi[row * 4 + l / 8]; TOKENS y[t].c = S * (dot(A, a[t]) + dot(B, b[t])) + Z * sum[t]; }
   STREAM(0, x) STREAM(1, y) STREAM(2, z) STREAM(3, w)
   TOKENS { float4 z = simd_sum(y[t]); if (l == 0) { device const bf* n = normed + t * 8192 + k; float4 m = float4(n[0], n[2048], n[4096], n[6144]); x[t * 2048 + k] = bf(dot(m, 1.0f / (1.0f + exp(-z))) * 0.25f); } }
@@ -70,6 +70,7 @@ kernel void few_rows(device const uint* w [[buffer(0)]], device const bf* sc [[b
 }
 
 // the big products: up to four tokens read the weights together, and the result does not depend on how many do. Four rows a simdgroup, eight weights a step (kernels/mul.mm compares variants)
+constant bool BEND [[function_constant(1)]];   // y = silu(y / 4), what the hyper-connections want: once here, not once for every row there
 kernel void mul_many(device const uint* w [[buffer(0)]], device const bf* sc [[buffer(1)]], device const bf* bi [[buffer(2)]], device const bf* x [[buffer(3)]], device bf* y [[buffer(4)]], constant uint& K [[buffer(5)]], constant uint& N [[buffer(6)]],
                      uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
   uint row = g * 8 + sg * 4, per = EIGHT ? 2 : 1, words = K / 8 * per, G = K / 64; float acc[4][4]; UN for (uint t = 0; t < 4; t++) UN for (uint r = 0; r < 4; r++) acc[t][r] = 0;
@@ -82,7 +83,7 @@ kernel void mul_many(device const uint* w [[buffer(0)]], device const bf* sc [[b
     }
     W += 32 * per; S += 4; B += 4; X += 64;
   }
-  TOKENS { float4 a = simd_sum(float4(acc[t][0], acc[t][1], acc[t][2], acc[t][3])); if (l == 0) ((device bf4*)(y + t * N + row))[0] = bf4(a); }
+  TOKENS { float4 a = simd_sum(float4(acc[t][0], acc[t][1], acc[t][2], acc[t][3])); if (BEND) a = silu(a * 0.25f); if (l == 0) ((device bf4*)(y + t * N + row))[0] = bf4(a); }
 }
 
 // ---- recurrent layer
