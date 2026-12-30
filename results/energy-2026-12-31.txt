@@ -1,0 +1,12 @@
+depth:head:pace 0:1:0    best  39.3 tok/s, least 0.49 J a token | (tok/s, W, J, others) [(35.9, 18.2, 0.508, ''), (39.3, 19.3, 0.49, '')]
+depth:head:pace 1:1:0    best  44.3 tok/s, least 0.56 J a token | (tok/s, W, J, others) [(43.2, 25.3, 0.586, ''), (44.3, 25.1, 0.565, '')]
+depth:head:pace 2:1:0    best  44.7 tok/s, least 0.60 J a token | (tok/s, W, J, others) [(44.0, 27.4, 0.623, ''), (44.7, 27.0, 0.603, '')]
+depth:head:pace 0:1:15   best  15.0 tok/s, least 0.48 J a token | (tok/s, W, J, others) [(15.0, 7.2, 0.481, ''), (15.0, 7.1, 0.476, '')]
+depth:head:pace 2:1:15   best  15.0 tok/s, least 0.58 J a token | (tok/s, W, J, others) [(15.0, 8.7, 0.578, ''), (15.0, 8.7, 0.58, '')]
+the same text everywhere: True
+depth:head:pace 0:1:0    best  28.4 tok/s, least 0.55 J a token | (tok/s, W, J, others) [(28.4, 15.7, 0.551, ''), (28.4, 15.6, 0.548, '')]
+depth:head:pace 1:1:0    best  34.5 tok/s, least 0.65 J a token | (tok/s, W, J, others) [(34.4, 22.3, 0.649, ''), (34.5, 22.3, 0.647, '')]
+depth:head:pace 2:1:0    best  35.2 tok/s, least 0.71 J a token | (tok/s, W, J, others) [(34.9, 25.5, 0.73, ''), (35.2, 24.9, 0.708, '')]
+depth:head:pace 0:1:15   best  15.0 tok/s, least 0.55 J a token | (tok/s, W, J, others) [(15.0, 8.4, 0.561, ''), (15.0, 8.2, 0.549, '')]
+depth:head:pace 2:1:15   best  15.0 tok/s, least 0.70 J a token | (tok/s, W, J, others) [(15.0, 10.5, 0.698, ''), (15.0, 10.5, 0.703, '')]
+the same text everywhere: True

@@ -7,7 +7,7 @@ def go(n, block=8, pace=0): e.tail = tail; t = []; out = [t.append(time.time()) 
 go(30); res, texts = {}, set()
 for turn in (sys.argv[3:], sys.argv[3:][::-1]):
     for s in turn:
-        depth, head, pace = s.split(":"); e.core.l.core_ahead(e.core.c, int(depth)); e.core.head, keep = (e.core.head if head == "1" else None), e.core.head
+        depth, head, pace = s.split(":"); e.ahead = int(depth); e.core.head, keep = (e.core.head if head == "1" else None), e.core.head
         with Power() as p: out, v = go(N, pace=float(pace))
         e.core.head = keep; texts.add(tuple(out)); w = p.w; res.setdefault(s, []).append((round(v, 1), round(w["all_power"], 1), round(w["all_power"] / v, 3), p.line(v).partition(" ! ")[2][:40]))
 for s, v in res.items(): print(f"depth:head:pace {s:8} best {max(x[0] for x in v):5.1f} tok/s, least {min(x[2] for x in v):.2f} J a token | (tok/s, W, J, others) {v}", flush=True)

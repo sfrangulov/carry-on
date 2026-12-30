@@ -273,6 +273,7 @@ class Engine:
     QUICK = 0.09   # the setting for `--quick`
     home = float(os.environ.get("HOME_RULE", 0))   # how much of the experts' say may be missing in a layer rather than waited for, see choose() in core.mm; 0: every expert is waited for, bit for bit the model
     dare, sure = int(os.environ.get("DARE", 1)), float(os.environ.get("SURE", .3))   # how many tokens the look-ahead head may propose, and how sure it must be of all of them together
+    ahead = int(os.environ["DEPTH"]) if "DEPTH" in os.environ else None   # layers a run ahead may go; None: 1, or 0 where a slow pace leaves time for the SSD (a second layer is 2% quicker for 8% more energy, measure/energy.py)
     trust = int(os.environ.get("TRUST", 99))   # an echo longer than this needs no word of the head; 99: the head always vouches, 32 against 29 tokens a second on edits and code
     def __init__(self, home=HOME, gb=4.0, polite=False):
         """gb: memory for experts. polite: give some of it back while the Mac is short of memory; never more than gb."""
@@ -334,7 +335,7 @@ class Engine:
         """Yields tokens. ids: the last 1 to 8 tokens of the text, not read yet; state: what read() made of the `length` tokens before them, past: those tokens.
         At the end the state holds self.length tokens: everything but the last token yielded.
         block: at most so many tokens a pass, 1: no proposals; pace: not more tokens a second than this, for a cool Mac; how: temperature, top_p, top_k, min_p."""
-        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); dice = Dice(seed); place = length + len(ids); draw = (lambda z, at: pick(z, dice, at, **how)) if how.get("temperature") else None; past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
+        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); core.l.core_ahead(core.c, self.ahead if self.ahead is not None else 0 if 0 < pace <= 20 else 1); dice = Dice(seed); place = length + len(ids); draw = (lambda z, at: pick(z, dice, at, **how)) if how.get("temperature") else None; past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
         head = core.head and block > 1
         if head: t, h = self.tail if self.tail and self.tail[0] == past[-len(self.tail[0]):] else ([], np.zeros((1, 8192), np.uint16)); core.past_of_head(h, [*t[1:], ids[0]] if t else [])
         try:
