@@ -1,9 +1,9 @@
-"""speed.py GB TOKENS TASK [-t]: the core writing one token at a time, where the time goes."""
+"""speed.py GB TOKENS TASK [-t] [-a: no running ahead]: the core writing one token at a time, where the time goes."""
 import sys, time, numpy as np, mlx.core as mx, dream, core, bench
 from transformers import AutoTokenizer
 gb, N, task = float(sys.argv[1]), int(sys.argv[2]), sys.argv[3]; e = dream.Engine(gb=gb, draft=None); tok = AutoTokenizer.from_pretrained(e.model_path)
 ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": bench.TASKS[task]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False)
-st = e.fresh(); h, _ = e.read(ids, st); c = core.Core(e); c.begin(st, len(ids)); b = int(np.argmax(np.array(e.logits(h))[-1])); out = [b]; c.step([b]); c.stat[:] = 0; t = time.perf_counter(); rows = pick = 0
+st = e.fresh(); h, _ = e.read(ids, st); c = core.Core(e); c.l.core_ahead(c.c, '-a' not in sys.argv); c.begin(st, len(ids)); b = int(np.argmax(np.array(e.logits(h))[-1])); out = [b]; c.step([b]); c.stat[:] = 0; t = time.perf_counter(); rows = pick = 0
 b = int(core.real(c.view("logits", (248320,))).argmax()); out.append(b)
 for k in range(N):
     z = c.step([b]); t1 = time.perf_counter(); b = int(core.real(z[0]).argmax()); pick += time.perf_counter() - t1; out.append(b)

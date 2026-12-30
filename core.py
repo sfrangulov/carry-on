@@ -14,7 +14,7 @@ def ptr(a): return C.c_void_p(a.ctypes.data)
 def half(a): return np.array(a.astype(mx.bfloat16).view(mx.uint16))
 
 class Core:
-    STAT = ("asked", "missed", "waits", "-", "wait_ms", "encode_ms", "run_ms", "gpu_ms")
+    STAT = ("asked", "missed", "waits", "ahead", "wait_ms", "encode_ms", "run_ms", "gpu_ms")
     def __init__(self, engine):
         self.e, self.l = engine, build(); pool = engine.pool; self.c = C.c_void_p(self.l.core_new(open(f"{HERE}/core/core.metal").read().encode(), f"{os.path.dirname(mx.__file__)}/lib/mlx.metallib".encode())); self.check()
         block = np.array(engine.dense, copy=False); off = (C.c_size_t * len(engine.offsets))(*engine.offsets); self.l.core_memory(self.c, "\n".join(engine.names).encode(), ptr(block), C.c_size_t(block.nbytes), off)

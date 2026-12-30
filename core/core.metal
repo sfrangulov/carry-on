@@ -7,7 +7,7 @@ using namespace metal;
 #endif
 constant thread_scope SYS = static_cast<thread_scope>(__METAL_MEMORY_SCOPE_SYSTEM__);
 typedef bfloat bf; typedef bfloat4 bf4;
-struct Pass { uint T, L, prev, cap, b0, pad0, pad1, pad2; };   // tokens in the block, tokens in the state, tokens kept of the last block, room, first block to pool
+struct Pass { uint T, L, prev, cap, b0, peek, pad1, pad2; };   // tokens in the block, tokens in the state, tokens kept of the last block, room, first block to pool, a run ahead that must leave no trace
 constant float EPS = 1e-6f;
 inline float sig(float x) { return 1.0f / (1.0f + exp(-x)); }
 inline float4 silu(float4 x) { return x / (1.0f + exp(-x)); }
@@ -29,13 +29,13 @@ kernel void hold(volatile coherent(system) device uint* flag [[buffer(0)]], cons
 
 // ---- hyper-connection: h += branch * gate, then the norm of h with one or two sets of weights
 constant bool ADD [[function_constant(0)]]; constant bool TWO [[function_constant(1)]];
-kernel void hc_in(device bf* h [[buffer(0)]], device const bf* branch [[buffer(1), function_constant(ADD)]], device const bf* inj [[buffer(2), function_constant(ADD)]],
-                  device const bf* w0 [[buffer(3)]], device bf* n0 [[buffer(4)]], device const bf* w1 [[buffer(5), function_constant(TWO)]], device bf* n1 [[buffer(6), function_constant(TWO)]],
+kernel void hc_in(device const bf* h [[buffer(0)]], device const bf* branch [[buffer(1), function_constant(ADD)]], device const bf* inj [[buffer(2), function_constant(ADD)]],
+                  device const bf* w0 [[buffer(3)]], device bf* n0 [[buffer(4)]], device const bf* w1 [[buffer(5), function_constant(TWO)]], device bf* n1 [[buffer(6), function_constant(TWO)]], device bf* to [[buffer(7), function_constant(ADD)]],
                   uint2 g [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]], uint sl [[thread_index_in_simdgroup]]) {
-  threadgroup float part[8]; uint s = g.x * 2048 + l * 8, at = g.y * 8192 + s; device bf4* p = (device bf4*)(h + at); float4 a = float4(p[0]), b = float4(p[1]);
-  if (ADD) {
+  threadgroup float part[8]; uint s = g.x * 2048 + l * 8, at = g.y * 8192 + s; device const bf4* p = (device const bf4*)(h + at); float4 a = float4(p[0]), b = float4(p[1]);
+  if (ADD) { device bf4* o = (device bf4*)(to + at);
     float k = 2 * sig(float(inj[g.y * 4 + g.x]) * 0.25f); device const bf4* q = (device const bf4*)(branch + g.y * 2048 + l * 8);
-    p[0] = bf4(a + float4(q[0]) * k); p[1] = bf4(b + float4(q[1]) * k); a = float4(p[0]); b = float4(p[1]);
+    bf4 c = bf4(a + float4(q[0]) * k), d = bf4(b + float4(q[1]) * k); o[0] = c; o[1] = d; a = float4(c); b = float4(d);
   }
   float e = simd_sum(dot(a, a) + dot(b, b)); if (sl == 0) part[sg] = e; threadgroup_barrier(mem_flags::mem_threadgroup);
   float t = 0; for (uint i = 0; i < 8; i++) t += part[i]; float r = rsqrt(t / 2048 + EPS); a *= r; b *= r;
@@ -100,7 +100,7 @@ kernel void rec_scan(device float4* S [[buffer(0)]], device const bf* qkv0 [[buf
   uint dv = pos.y, hv = pos.z, hk = hv / 2; device float4* sp = S + (hv * 128 + dv) * 32 + l; float4 s = sp[0]; float eA = exp(float(A_log[hv])), d = dt[hv];
 #define MOVE(Q, A, B, t) float x_ = float(A[t * 32 + hv]) + d; float4 k = float4(((device const bf4*)(Q + t * 8192 + 2048 + hk * 128))[l]); s *= exp(-eA * (x_ > 20 ? x_ : log(1 + exp(x_)))); \
     s += k * ((float(Q[t * 8192 + 4096 + hv * 128 + dv]) - simd_sum(dot(s, k))) * sig(B[t * 32 + hv]));
-  if (P.prev) { for (uint t = 0; t < P.prev; t++) { MOVE(qkv0, a0, b0, t) } sp[0] = s; }
+  if (P.prev) { for (uint t = 0; t < P.prev; t++) { MOVE(qkv0, a0, b0, t) } if (!P.peek) sp[0] = s; }
   for (uint t = 0; t < P.T; t++) { MOVE(qkv, a, b, t) float o = simd_sum(dot(s, float4(((device const bf4*)(qkv + t * 8192 + hk * 128))[l]))); if (l == 0) y[t * 4096 + hv * 128 + dv] = bf(o); }
 }
 kernel void rec_out(device bf* y [[buffer(0)]], device const bf* z [[buffer(1)]], device const bf* w [[buffer(2)]], uint g [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]]) {
