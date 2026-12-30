@@ -137,7 +137,7 @@ struct Core {
 
   // ---- the model's own look-ahead head: one more attention layer that sees the streams after the last layer and the token that follows, and names the token after it.
   // Its experts always lie in memory, so the GPU routes them itself. It remembers at most 2,048 tokens and then starts afresh: that costs it a few guesses.
-  struct Head { bool on = false; Layer l; Hc mix; Mat fe, fh; Arg ne, nh, map, pool[9], emb, four, hid, logits, slots, share; Way w; uint32_t L = 0, own = 0, cap = 2048; } g;
+  struct Head { bool on = false; Layer l; Hc mix; Mat fe, fh; Arg ne, nh, map, pool[9], emb, four, hid, logits, slots, share; Way w; uint32_t L = 0, own = 0, cap = 2048; Mat words; std::vector<uint32_t> name; } g;   // words: the rows of the output matrix for the tokens it may guess, name: which tokens those are
   void enter(Arg from, Arg emb, int T) {   // both inputs normed and melted into four streams
     use(P("head_in")); bind({from, g.nh, emb, g.ne, n, x}); go(T, 1, 1, 256); bar(); mul(g.fh, n, g.four, T * 4); mul(g.fe, x, branch, T); bar(); use(P("head_sum")); bind({g.four, branch, g.w.h}); go(H / 256, T, 1, 256); bar(); hc_in(false, g.w.h, g.w.inj, g.w.h, g.l.a.norm, T);
   }
@@ -148,7 +148,7 @@ struct Core {
   }
   void name_next(Arg from, Arg emb, uint32_t at) {
     Pass P = head_pass(1, at); Layer& l = g.l; enter(from, emb, 1); front(l, g.w, P); shared(l, g.w, 1); bar(); use(this->P("head_pick")); bind({g.w.rl, g.map, g.slots, g.share}); go(1, 1, 1, 1); bar(); experts(l, g.pool, g.w, g.slots, g.share, 1);
-    bar(); hc_in(true, g.w.h, g.w.inj, g.w.h, g.mix.norm, 1); bar(); mul(g.mix.down, n, d, 1); bar(); mix(g.mix, d, n, g.hid, P); bar(); mul(head, g.hid, g.logits, 1);
+    bar(); hc_in(true, g.w.h, g.w.inj, g.w.h, g.mix.norm, 1); bar(); mul(g.mix.down, n, d, 1); bar(); mix(g.mix, d, n, g.hid, P); bar(); mul(g.words, g.hid, g.logits, 1);
   }
   bool run(void (^body)()) {
     if (fresh) { [home commit]; [home requestResidency]; fresh = false; } bool was = prof; prof = false; id<MTLCommandBuffer> cb = [queue commandBufferWithUnretainedReferences]; enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]; last = nil; body(); [enc endEncoding]; enc = nil; [cb commit]; [cb waitUntilCompleted]; prof = was;
@@ -160,8 +160,8 @@ struct Core {
       if (g.L + g.own + 2 * TM > g.cap) { if (!T) return -1; g.L = 0; } embed(ids, std::max(T, 1), (__fp16*)g.emb.p()); if (T) g.own = 0; uint32_t at = g.L + g.own;
       if (!run(^{ int k = T - name; if (k > 0) remember(h, g.emb, k, at); if (name) name_next(T ? h.at(size_t(k) * H * 2) : g.w.h, T ? g.emb.at(size_t(k) * D * 2) : g.emb, T ? at + k : at); })) return -2;
       if (T) g.L += T; else g.own++; if (!name) return -1;
-      const __fp16* v = (const __fp16*)g.logits.p(); enum { N = 248320, B = 640 }; static float tops[N / B]; float m = -INFINITY; int best = 0; for (int b = 0; b < N / B; b++) { __fp16 t = -INFINITY; const __fp16* q = v + b * B; for (int i = 0; i < B; i++) t = q[i] > t ? q[i] : t; tops[b] = t; if (t > m) { m = t; best = b; } }
-      int k = best * B; while (float(v[k]) != m && k < N - 1) k++; float sum = 0; for (int b = 0; b < N / B; b++) if (tops[b] > m - 9) for (int i = 0; i < B; i++) { float t = v[b * B + i]; if (t > m - 9) sum += std::exp(t - m); } *sure = 1 / sum; return k;
+      const __fp16* v = (const __fp16*)g.logits.p(); enum { B = 512 }; const int N = int(g.name.size()); static float tops[248320 / B + 1]; float m = -INFINITY; int best = 0; for (int b = 0; b < N / B; b++) { __fp16 t = -INFINITY; const __fp16* q = v + b * B; for (int i = 0; i < B; i++) t = q[i] > t ? q[i] : t; tops[b] = t; if (t > m) { m = t; best = b; } }
+      int k = best * B; while (float(v[k]) != m && k < N - 1) k++; float sum = 0; for (int b = 0; b < N / B; b++) if (tops[b] > m - 9) for (int i = 0; i < B; i++) { float t = v[b * B + i]; if (t > m - 9) sum += std::exp(t - m); } *sure = 1 / sum; return g.name[k];
     }
   }
   int past(const u16* streams, const u16* emb, int N) {   // what was read before the answer
@@ -345,7 +345,7 @@ int core_ready(Core* c) {
       l.gate = mat(p + "mlp.gate", D, EXPERTS, 8); l.sgate = mat(p + "mlp.shared_expert_gate", D, 1, 8); l.sg = mat(p + "mlp.shared_expert.gate_proj", D, 512); l.sup = mat(p + "mlp.shared_expert.up_proj", D, 512); l.sdown = mat(p + "mlp.shared_expert.down_proj", 512, D);
       l.q = mat(r + "q_proj", D, H); l.k = mat(r + "k_proj", D, 512); l.v = mat(r + "v_proj", D, 512); l.o = mat(r + "o_proj", 4096, D); l.ix = mat(r + "indexer.index_qk_proj", D, 640); l.qn = arg(r + "q_norm.weight"); l.kn = arg(r + "k_norm.weight"); l.iqn = arg(r + "indexer.q_layernorm.weight"); l.ikn = arg(r + "indexer.k_layernorm.weight");
       int k = 0; for (const char* q : {"gate_proj", "up_proj", "down_proj"}) for (const char* t : {".weight", ".scales", ".biases"}) g.pool[k++] = arg(str("mtp.pool.") + q + t);
-      l.K = c->make(size_t(g.cap) * 1024); l.V = c->make(size_t(g.cap) * 1024); l.IK = c->make(size_t(g.cap) * 256); l.BK = c->make(size_t(g.cap) * 64); g.emb = c->make(TM * D * 2); g.four = c->make(TM * H * 2); g.hid = c->make(D * 2); g.logits = c->make(248320 * 2); g.slots = c->make(LIST); g.share = c->make(SHARES); g.w = {c->make(TM * H * 2), c->make(TM * D * 2), c->make(TM * 8), c->make(TM * EXPERTS * 2)};
+      l.K = c->make(size_t(g.cap) * 1024); l.V = c->make(size_t(g.cap) * 1024); l.IK = c->make(size_t(g.cap) * 256); l.BK = c->make(size_t(g.cap) * 64); g.emb = c->make(TM * D * 2); g.four = c->make(TM * H * 2); g.hid = c->make(D * 2); g.logits = c->make(248320 * 2); g.words = mat("mtp.words", D, int(g.name.size())); g.slots = c->make(LIST); g.share = c->make(SHARES); g.w = {c->make(TM * H * 2), c->make(TM * D * 2), c->make(TM * 8), c->make(TM * EXPERTS * 2)};
     }
     c->passes = c->make(8 * 256); c->ftable = c->make(4); size_t R = TM * 2; c->raw = c->make(R * H); c->n = c->make(R * H); c->d = c->make(R * 256); c->h = c->make(R * H); c->inj = c->make(R * 4); c->x = c->make(R * D); c->branch = c->make(R * D); c->rl = c->make(R * EXPERTS); c->a = c->make(R * 64 * 512); c->a1 = c->make(R * 512); c->sgv = c->make(R);
     c->z = c->make(R * 4096); c->bigq = c->make(R * H); c->attz = c->make(R * 4096); c->IQ = c->make(R * 512); c->list = c->make(TM * BUDGET * 4); c->atto = c->make(R * 4096); c->hidden = c->make(R * D); c->logits = c->make(R * 248320); c->key = c->make(R * H); c->val = c->make(R * D); c->ngram = c->make(R * D); c->gv = c->make(R * H); c->phist = c->make(size_t(RING) * H * 2);
@@ -354,6 +354,7 @@ int core_ready(Core* c) {
     for (auto p : {c->p_pick}) if (p && p.maxTotalThreadsPerThreadgroup < 1024) c->error += "att_pick: fewer than 1024 threads\n"; return c->error.empty() ? 0 : 1;
   }
 }
+void core_words(Core* c, const uint32_t* name, int n) { c->g.name.assign(name, name + n); }   // before core_ready
 void core_ahead(Core* c, int deep) { c->deep = std::min<int>(deep, DEEP); c->ready.cb = nil; }
 void core_home(Core* c, const float* d, float invite) { memcpy(c->slack, d, sizeof c->slack); c->invite = invite; }
 void core_ease(Core* c, const float* e) { memcpy(c->ease, e, sizeof c->ease); }

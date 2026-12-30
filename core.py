@@ -21,12 +21,16 @@ class Core:
     def __init__(self, engine):
         self.e, self.l = engine, build(); pool = engine.pool; self.c = C.c_void_p(self.l.core_new(open(f"{HERE}/core/core.metal").read().encode(), f"{os.path.dirname(mx.__file__)}/lib/mlx.metallib".encode())); self.check()
         block = np.array(engine.dense, copy=False); off = (C.c_size_t * len(engine.offsets))(*engine.offsets); self.l.core_memory(self.c, "\n".join(engine.names).encode(), ptr(block), C.c_size_t(block.nbytes), off)
-        self.stat = np.zeros(11, np.float64); self.pool(pool, 6)
+        self.stat = np.zeros(11, np.float64); self.V = engine.cfg.vocab_size; self.pool(pool, 6)
         p = self.table = engine.layers[1].ple.ple_embedding; t = p.ngram_embedding; self.keys = [np.array(x, np.int64) for x in (p.layer_multipliers, p.ngram_heads_vocab_sizes, p.ngram_heads_offsets)]; assert t._interleaved.shape[1] == 72
         self.l.core_tables(self.c, ptr(t._interleaved), *(ptr(m) for m in engine.embed._m), *(ptr(k) for k in self.keys), C.c_int64(p.eos_token_id))
         self.head = getattr(engine, "head", None)
-        if self.head: names, offs, b = self.head[1], self.head[2], np.array(self.head[0], copy=False); self.l.core_memory(self.c, "\n".join(names).encode(), ptr(b), C.c_size_t(b.nbytes), (C.c_size_t * len(offs))(*offs))
-        self.l.core_ready(self.c); self.check(); self.home(engine.home); self.V = engine.cfg.vocab_size
+        if self.head: names, offs, b = self.head[1], self.head[2], np.array(self.head[0], copy=False); self.l.core_memory(self.c, "\n".join(names).encode(), ptr(b), C.c_size_t(b.nbytes), (C.c_size_t * len(offs))(*offs)); self.few_words()
+        self.l.core_ready(self.c); self.check(); self.home(engine.home)
+    def few_words(self):
+        """The head guesses among the most frequent tokens only (studies/head_words.py): the output matrix is most of its work."""
+        self.words = np.load(f"{HERE}/core/head_words.npy"); m = self.e.lm.lm_head; self.rows = [np.array(x[mx.array(self.words)].view(mx.uint8)) for x in (m.weight, m.scales, m.biases)]; self.l.core_words(self.c, ptr(self.words), len(self.words))
+        for n, x in zip(("weight", "scales", "biases"), self.rows): self.l.core_memory(self.c, f"mtp.words.{n}".encode(), ptr(x), C.c_size_t(x.nbytes), (C.c_size_t * 1)(0))
     def home(self, d, invite=4.0): a = np.broadcast_to(np.float32(d), 40).copy(); self.l.core_home(self.c, ptr(a), C.c_float(invite))
     def pool(self, pool, threads=0):
         mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
@@ -68,7 +72,7 @@ class Core:
         g = self.l.core_guess(self.c, (C.c_int * len(new))(*new), len(new), int(most > 0), C.byref(p))
         while g >= 0:
             all_ *= p.value
-            if draw: g = draw(real(self.view("guess", (248320,))), place + len(out)); all_ = 1.0   # how probable the drawn token is says little about whether both draw it
+            if draw: z = np.full(self.V, -np.inf, np.float32); z[self.words] = real(self.view("guess", (len(self.words),))); g = draw(z, place + len(out)); all_ = 1.0   # how probable the drawn token is says little about whether both draw it
             if all_ < sure: break
             out.append(g)
             if len(out) >= most: break
