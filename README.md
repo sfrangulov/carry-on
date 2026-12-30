@@ -1,21 +1,24 @@
 # Dream engine: Qwen4-35B-A3B on a 16 GB M2 Pro
 
-The full model in the same 4 bits as on a Mac with 48 GB and more, no experts skipped, in 5.6 GB of memory instead of about 35. Our own engine: MLX reads the text, a Metal core of about 500 lines writes the answer.
+The full model in the same 4 bits as on a Mac with 48 GB and more, no experts skipped, in 5.8 to 10 GB of memory instead of about 35. Our own engine: MLX with kernels of ours reads the text, a Metal core of about 600 lines writes the answer.
 
 ## Start
 
 ```
 uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/python dream.py pack MODEL ~/.cache/dream-engine/qwen4-35b-a3b-4bit-half     # once, a minute, 30 GB
+.venv/bin/python studies/fetch_head.py                                                  # once, 1.7 GB: the look-ahead head, which the MLX build leaves out
+.venv/bin/python dream.py head ~/.cache/dream-engine/head-bf16.safetensors             # once, 143 MB of it stay
 ./dream chat                 # in the terminal: /file, /think, /new, /quit
 ./dream serve                # OpenAI chat API at http://127.0.0.1:8765/v1
 ```
 
-MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed. The core builds itself with clang at the first start (Xcode command line tools).
+MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed. The head comes from `Qwen/Qwen4-35B-A3B` at c93e56b; without it everything works, only slower. The core builds itself with clang at the first start (Xcode command line tools).
 
 | Option | Meaning |
 |---|---|
-| `--gb 4` | memory for experts; the rest takes 1.6 GB more. 6 writes quicker |
+| `--gb 4` | memory for experts, the rest takes 1.8 GB more. By default flexible: 4 to 8 GB by what the Mac has to spare, less when macOS runs short, also in the middle of an answer. The text does not depend on it |
+| `--quick` | **not the exact model**: an expert with a small say that is not in memory is left out instead of waited for. See "Quick mode" |
 | `--pace 15` | not more tokens a second than this: less power, a cooler Mac |
 | `--idle 15` | after so many minutes without work the model leaves the memory; back in 2.4 s |
 | `--no-think` | answers without thoughts |
@@ -73,37 +76,54 @@ Answers of 160 tokens at 44,000 to 50,000 tokens came at 20 to 22 tok/s. Longer 
 
 ## How it works
 
+Writing:
+
 1. **A pool of experts.** One piece of memory holds the experts used most in the last 2, 20 and 200 tokens. The SSD writes straight into it, the GPU reads straight from it, nothing is copied. 15% fewer reads than "last used stays".
-2. **One command for a whole pass.** The GPU does not go back to the processor between layers. It writes down which experts it wants and waits on a flag in shared memory until they are there.
-3. **Running ahead.** While the SSD brings an expert, the GPU goes on without it, only to learn what the next layer will want. That names 9 of 10 later misses. The draft result is thrown away, the real one stays the same to the bit. Code is written 24 to 30% quicker.
-4. **float16 in place of bfloat16.** An M2 has no bfloat16 in hardware. All scales of the experts fit float16 without loss and the products run 1.45 times quicker, with 11 bits in place of 8.
-5. **The text as its own draft.** When the last three tokens have stood in the text before, what followed them is proposed again and checked in one pass. Edits of code gain about a quarter, other texts lose nothing. It does as well as a draft network of 0.8 GB, which is gone.
-6. **Reading: the text stands still, the model rides past it.** Layer after layer comes from the SSD while the one before is computed.
+2. **One command for a whole pass.** The GPU does not go back to the processor between layers. It writes down which experts it wants and waits on a flag in shared memory until they are there. The commands of the next pass are written while the GPU still works on this one: 0.06 ms of preparation in place of 0.95.
+3. **Running ahead.** While the SSD brings an expert, the GPU goes on without it for up to two layers, only to learn what they will want. That names 9 of 10 later misses. The draft result is thrown away, the real one stays the same to the bit.
+4. **The model's own look-ahead head.** Qwen4 comes with a small head that guesses the token after the next one; the MLX build leaves it out. Ours is in 4 bits with 64 of its 256 experts, 143 MB. It is right 81 times of 100, costs 2.5 ms, and a pass of two tokens keeps the GPU busy for 21 ms against 17 for one. Every guess is checked by the model itself, so the text does not change.
+5. **The text as its own draft.** When the last three tokens have stood in the text before, what followed them then is proposed again and checked in one pass. Good for edits of code.
+6. **float16 in place of bfloat16.** An M2 has no bfloat16 in hardware. All scales of the experts fit float16 without loss and the products run 1.45 times quicker, with 11 bits in place of 8.
+
+Reading:
+
+7. **The text stands still, the model rides past it.** Layer after layer comes from the SSD while the one before is computed. The router's wishes go first, the rest follows by worth while there is time, and what the pool holds is copied from there. A piece of 300 tokens, usual for an agent, needs half the experts of a layer and takes half the time of bringing all.
+8. **Sparse attention that reads its keys once.** Every token looks at its own 512 blocks of 4 tokens. Eight heads share keys and values, so one threadgroup serves all eight where they lie: 15 ms in place of 76 after 61,000 tokens, and hardly slower in a long talk than in a short one.
+9. **Wide pieces for the experts.** Attention and recurrence go by 512 tokens, the experts by 2,048: a quarter less time for them. The GPU always has the next piece in its queue.
+
+## Quick mode
+
+`--quick` leaves the chair of a missing expert empty when its say in the layer is small (the root of the sum of the squared shares left out stays below 0.09). The answers are then those of a slightly different model, and they depend on what happens to lie in memory. That is why it is off by default and why its figures stand on lines of their own.
+
+QUICKTABLE
 
 ## What did not pay
 
 | Idea | Why it was dropped |
 |---|---|
 | Naming experts from the text of the last token | finds 20 to 26% of the misses, most reads for nothing |
+| Naming them two layers ahead by a learned linear map | finds 25 to 35% of the likely misses |
 | Guessing a layer ahead all the time | 1% quicker for twice the reads; only while waiting it pays (3) |
+| Running ahead four layers in place of two | no quicker |
+| Eviction learned from traces | 1 to 4% fewer reads than our rule. Knowing the future would halve them |
+| A neighbour in place of a missing expert, or a small "portrait" of it | no closer to the exact answer than an empty chair |
 | Splitting an expert's read into parts | the SSD needs 0.5 ms for one expert either way |
-| A draft from past sessions | 1.2 to 1.8 tokens a pass |
-| DFlash2 draft network | no better than (5) on our tasks |
-| Rust for the Python part | at most 2 of 29 ms a token are outside the GPU and the SSD |
+| Unpacking weights to 16 bits for reading | 5 to 15% a product for four times the memory |
+| A draft from past sessions, a draft network (DFlash2) | no better than (5) on our tasks |
+| Rust for the Python part | at most 2 of 29 ms a token were outside the GPU and the SSD, and most of that is gone (2) |
 
 ## Limits
 
-- 60 to 100 tokens a second are not reached. A pass costs 16 ms on the GPU and 9 to 20 ms of waiting for the SSD.
-- Reading is bound by the GPU: about 330 to 400 tokens a second.
+- 60 to 100 tokens a second are not reached for new text. A pass of two tokens costs 21 ms on the GPU and 14 to 25 ms of waiting for the SSD.
+- Reading is bound by the GPU. Pieces under about 1,000 tokens are bound by the SSD as well.
 - One question at a time; others wait. Text only, no pictures. One model: the shaders know its sizes.
-- The rivals were run by us once on three questions each. llama.cpp uses another 4-bit packing (UD-IQ4_XS) of the same model.
+- The rivals were run by us once on four questions each. llama.cpp uses another 4-bit packing (UD-IQ4_XS) of the same model.
 
 ## Later
 
-- About 2 ms a token (7%) are left outside the GPU and the SSD: preparing the next command while the GPU works, the table's rows in C++.
-- In a long talk the attention's memory lies twice, in MLX and in the core: 1.4 GB too much at 61,000 tokens. Reading slows there by almost half.
-- Give memory back when macOS runs short.
+- In a long talk the attention's memory lies twice, in MLX and in the core: 1.4 GB too much at 61,000 tokens.
+- Experts for reading straight from the core, without MLX.
 
 ## Files
 
-`dream.py` weights, pool, reading, writing loop; `core/` and `core.py` the Metal core; `talk.py` chat template, saved states, tools; `serve.py` chat and server. `tests/` exactness, quality, server; `measure/` speed; `versus/` rivals and power (`versus/all.sh` runs everything); `studies/` experiments of the way here, some need older commits.
+`dream.py` weights, pool, reading, writing loop; `look.py` sparse attention for reading; `core/` and `core.py` the Metal core; `talk.py` chat template, saved states, tools; `serve.py` chat and server. `tests/` exactness, quality, server; `measure/` speed; `versus/` rivals and power (`versus/all.sh` runs everything); `studies/` experiments of the way here, some need older commits.

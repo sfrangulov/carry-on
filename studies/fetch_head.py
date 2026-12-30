@@ -3,7 +3,7 @@ import json, os, struct, sys, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 REPO = "Qwen/Qwen4-35B-A3B"; OUT = os.path.expanduser("~/.cache/dream-engine/head-bf16.safetensors"); PART = 32 << 20
 ask = lambda url, **h: urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "python", **h}), timeout=60)
-REV = json.load(ask(f"https://huggingface.co/api/models/{REPO}"))["sha"]; base = f"https://huggingface.co/{REPO}/resolve/{REV}/"
+REV = "c93e56b88723044caa5fb44d752795e41f7a0cc8"; base = f"https://huggingface.co/{REPO}/resolve/{REV}/"
 def get(f, a, n):
     for k in range(5):
         try:

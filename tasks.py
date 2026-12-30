@@ -51,3 +51,6 @@ class Invoice:
         rows.append(f"Total: {self.total:.2f}")
         return "\\n".join(rows)
 ```"""}
+# about 6,000 tokens to read: a file that is the same for everybody
+import glob as _g, os as _o
+TASKS["long"] = "Here is a Python module.\n```python\n" + open(_g.glob(_o.path.join(_o.path.dirname(_o.path.abspath(__file__)), ".venv/lib/python3*/site-packages/mlx_vlm/models/qwen4_exp/language.py"))[0], encoding="utf-8").read()[:26000] + "\n```\nExplain in five sentences what it does and name its three most important classes."

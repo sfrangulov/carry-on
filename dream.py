@@ -167,7 +167,12 @@ class Pool:
         return self.where[layer][idx]
     def load(self, layer, side): lo = side * EXPERTS; self.drop(np.arange(lo, lo + EXPERTS)); list(self.io.map(self.whole, [(layer, e, lo + e) for e in range(EXPERTS)], chunksize=2))   # a whole layer, for studies
     # reading: a layer's experts come onto its side of the belt, those the router has asked for first, the others by their worth while there is time; what the pool holds is copied, not read again. The GPU gets the belt and not the pool: MLX has a kernel three times as quick for sorted rows, but only when there are 4 rows for every expert it is shown
-    def start(self): self.drop(np.arange(self.BELT)); self.belt, self.planned, self.reached = [None, None], 0, -1
+    belt, planned = [None, None], LAYERS
+    def start(self):
+        with self.gate: self.planned = LAYERS   # a reading that was broken off may still have loads on their way: no new ones, and wait for the last
+        for side in (0, 1):
+            if b := self.belt[side]: b.queue.clear(); self.still(side)
+        self.drop(np.arange(self.BELT)); self.belt, self.planned, self.reached = [None, None], 0, -1
     def go_on(self, at=None):
         """The next layer may come when this one is here and the one before is done with. at: the layer that is computed now."""
         with self.gate:
@@ -294,6 +299,7 @@ class Engine:
         """The text goes through the model; returns the last hidden row."""
         ids = np.asarray(ids, np.int64)[None]; T = ids.shape[1]; pool = self.pool; belt = T > SMALL
         h = mx.tile(self.embed(ids), (1, 1, self.cfg.hc_count)); ids = mx.array(ids)
+        for l in self.layers: l.mlp.switch_mlp._seen = None
         if belt: pool.start()
         for i, (l, c) in enumerate(zip(self.layers, state)):
             sw = l.mlp.switch_mlp
