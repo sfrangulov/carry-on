@@ -49,3 +49,9 @@ exact all               65 questions, prompt   177, first token  1.33 s, writing
 01:33 spec-bench exact 6 round 2 done
 01:58 versus done
 01:58 finished
+02:05 quality, Now drawing from 'AC Power', total = 11264.00M  used = 9881.44M  free = 1382.56M  (encryp
+164 tasks: one answer 152, after checking itself 154; mended ['75', '96', '127'], spoilt ['148'], still wrong ['32', '59', '91', '102', '118', '129', '130', '132', '145']; tried again 7, without any example 5, 1404 s more
+02:28 solve done
+gsm8k exact: 100 questions, right 95, wrong [12, 54, 60, 87, 89]
+02:41 gsm8k exact done
+02:50 quality paused by hand after gsm8k exact

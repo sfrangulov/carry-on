@@ -9,6 +9,11 @@ constant thread_scope SYS = static_cast<thread_scope>(__METAL_MEMORY_SCOPE_SYSTE
 typedef half bf; typedef half4 bf4;   // the M2 has no bfloat in hardware; every number of the model fits half
 struct Pass { uint T, L, prev, cap, b0, peek, ring, pring; };   // tokens in the block, tokens in the state, tokens kept of the last block, room, first block to pool, a run ahead that must leave no trace, where the new rows of the two histories begin
 constant float EPS = 1e-6f;
+constant uint TT [[function_constant(5)]];   // tokens that go through together, up to four
+#define UN _Pragma("clang loop unroll(full)")   // without it the compiler keeps the sums of three and four tokens in memory: a third slower (studies/kernels/turned.metal)
+#define TOKENS UN for (uint t = 0; t < 4; t++) if (t < TT)
+inline float4 even(uint w) { return float4(as_type<uchar4>(w & 0x0f0f0f0fu)); }
+inline float4 odd(uint w) { return float4(as_type<uchar4>((w >> 4) & 0x0f0f0f0fu)); }
 inline float sig(float x) { return 1.0f / (1.0f + exp(-x)); }
 inline float4 silu(float4 x) { return x / (1.0f + exp(-x)); }
 inline float silu(float x) { return x / (1.0f + exp(-x)); }
@@ -43,15 +48,12 @@ kernel void hc_in(device const bf* h [[buffer(0)]], device const bf* branch [[bu
 }
 // four streams -> one: x[k] = mean over s of sigmoid(up[s,k] . silu(d / 4)) * normed[s,k]
 kernel void hc_mix(device const uint* w [[buffer(0)]], device const bf* sc [[buffer(1)]], device const bf* bi [[buffer(2)]], device const bf* d [[buffer(3)]], device const bf* normed [[buffer(4)]],
-                   device bf* x [[buffer(5)]], constant Pass& P [[buffer(6)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
-  uint k = g * 4 + sg; float4 A[4], B[4]; float S[4], Z[4];
-  for (uint s = 0; s < 4; s++) { uint row = s * 2048 + k; uint q = w[row * 32 + l]; A[s] = lo4(q); B[s] = hi4(q); S[s] = sc[row * 4 + l / 8]; Z[s] = bi[row * 4 + l / 8]; }
-  for (uint t = 0; t < P.T; t++) {
-    device const bf4* v = (device const bf4*)(d + t * 256 + l * 8); float4 a = silu(float4(v[0]) * 0.25f), b = silu(float4(v[1]) * 0.25f); float sum = dot(a + b, float4(1)); float4 y;
-    for (uint s = 0; s < 4; s++) y[s] = S[s] * (dot(A[s], a) + dot(B[s], b)) + Z[s] * sum;
-    y = simd_sum(y);
-    if (l == 0) { device const bf* n = normed + t * 8192 + k; float4 m = float4(n[0], n[2048], n[4096], n[6144]); x[t * 2048 + k] = bf(dot(m, 1.0f / (1.0f + exp(-y))) * 0.25f); }
-  }
+                   device bf* x [[buffer(5)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
+  uint k = g * 4 + sg; float4 a[4], b[4], y[4]; float sum[4];
+  TOKENS { device const bf4* v = (device const bf4*)(d + t * 256 + l * 8); a[t] = silu(float4(v[0]) * 0.25f); b[t] = silu(float4(v[1]) * 0.25f); sum[t] = dot(a[t] + b[t], float4(1)); }
+#define STREAM(s, c) { uint row = s * 2048 + k, q = w[row * 32 + l]; float4 A = lo4(q), B = hi4(q); float S = sc[row * 4 + l / 8], Z = bi[row * 4 + l / 8]; TOKENS y[t].c = S * (dot(A, a[t]) + dot(B, b[t])) + Z * sum[t]; }
+  STREAM(0, x) STREAM(1, y) STREAM(2, z) STREAM(3, w)
+  TOKENS { float4 z = simd_sum(y[t]); if (l == 0) { device const bf* n = normed + t * 8192 + k; float4 m = float4(n[0], n[2048], n[4096], n[6144]); x[t * 2048 + k] = bf(dot(m, 1.0f / (1.0f + exp(-z))) * 0.25f); } }
 }
 // products with very few rows (the injection gates: 4 rows of 8192, 4 bits; the gate of the shared expert: 1 row of 2048, 8 bits)
 constant uint RK [[function_constant(2)]]; constant bool EIGHT [[function_constant(3)]];
@@ -68,20 +70,19 @@ kernel void few_rows(device const uint* w [[buffer(0)]], device const bf* sc [[b
 }
 
 // the big products: up to four tokens read the weights together, and the result does not depend on how many do. Four rows a simdgroup, eight weights a step (kernels/mul.mm compares variants)
-constant uint TT [[function_constant(5)]];
 kernel void mul_many(device const uint* w [[buffer(0)]], device const bf* sc [[buffer(1)]], device const bf* bi [[buffer(2)]], device const bf* x [[buffer(3)]], device bf* y [[buffer(4)]], constant uint& K [[buffer(5)]], constant uint& N [[buffer(6)]],
                      uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
-  uint row = g * 8 + sg * 4, per = EIGHT ? 2 : 1, words = K / 8 * per, G = K / 64; float4 acc[4]; for (uint t = 0; t < TT; t++) acc[t] = 0;
+  uint row = g * 8 + sg * 4, per = EIGHT ? 2 : 1, words = K / 8 * per, G = K / 64; float acc[4][4]; UN for (uint t = 0; t < 4; t++) UN for (uint r = 0; r < 4; r++) acc[t][r] = 0;
   device const uint* W = w + row * words + l * per; device const bf* S = sc + row * G + l / 8; device const bf* B = bi + row * G + l / 8; device const bf4* X = (device const bf4*)x + l * 2;
   for (uint k = 0; k < K; k += 256) {
-    float4 u[4], v[4], sum; for (uint t = 0; t < TT; t++) { float4 a = float4(X[t * (K / 4)]), b = float4(X[t * (K / 4) + 1]); sum[t] = dot(a + b, float4(1)); if (EIGHT) { u[t] = a; v[t] = b; } else { u[t] = float4(a.xz, b.xz); v[t] = float4(a.yw, b.yw); } }
-    for (uint r = 0; r < 4; r++) {
-      uint q = W[r * words]; float4 a, b; if (EIGHT) { a = float4(as_type<uchar4>(q)); b = float4(as_type<uchar4>(W[r * words + 1])); } else { a = float4(as_type<uchar4>(q & 0x0f0f0f0fu)); b = float4(as_type<uchar4>((q >> 4) & 0x0f0f0f0fu)); }
-      float s = S[r * G], z = B[r * G]; for (uint t = 0; t < TT; t++) acc[t][r] += s * (dot(a, u[t]) + dot(b, v[t])) + z * sum[t];
+    float4 u[4], v[4]; float sum[4]; TOKENS { float4 a = float4(X[t * (K / 4)]), b = float4(X[t * (K / 4) + 1]); sum[t] = dot(a + b, float4(1)); if (EIGHT) { u[t] = a; v[t] = b; } else { u[t] = float4(a.xz, b.xz); v[t] = float4(a.yw, b.yw); } }
+    UN for (uint r = 0; r < 4; r++) {
+      uint q = W[r * words]; float4 a, b; if (EIGHT) { a = float4(as_type<uchar4>(q)); b = float4(as_type<uchar4>(W[r * words + 1])); } else { a = even(q); b = odd(q); }
+      float s = S[r * G], z = B[r * G]; TOKENS acc[t][r] += s * (dot(a, u[t]) + dot(b, v[t])) + z * sum[t];
     }
     W += 32 * per; S += 4; B += 4; X += 64;
   }
-  for (uint t = 0; t < TT; t++) { float4 a = simd_sum(acc[t]); if (l == 0) ((device bf4*)(y + t * N + row))[0] = bf4(a); }
+  TOKENS { float4 a = simd_sum(float4(acc[t][0], acc[t][1], acc[t][2], acc[t][3])); if (l == 0) ((device bf4*)(y + t * N + row))[0] = bf4(a); }
 }
 
 // ---- recurrent layer
@@ -160,36 +161,45 @@ kernel void att(device const bf* Q [[buffer(0)]], device const bf* K [[buffer(1)
   device const bf4* z = (device const bf4*)(gate + t * 8192 + h * 512 + 256 + l * 8); device bf4* o = (device bf4*)(out + t * 4096 + h * 256 + l * 8); o[0] = bf4(x / sum / (1.0f + exp(-float4(z[0])))); o[1] = bf4(y / sum / (1.0f + exp(-float4(z[1]))));
 }
 
-// ---- experts: slots of the pool, written by the SSD. a = silu(gate . x) * (up . x) for four rows at a time
-constant bool ONE [[function_constant(4)]];   // the shared expert: its own weights, no slots
-kernel void exp_in(device const uint* gw [[buffer(0)]], device const bf* gs [[buffer(1)]], device const bf* gb [[buffer(2)]], device const uint* uw [[buffer(3)]], device const bf* us [[buffer(4)]], device const bf* ub [[buffer(5)]],
-                   device const bf* x [[buffer(6)]], volatile coherent(system) device const uint* slots [[buffer(7)]], device bf* out [[buffer(8)]],
-                   uint3 g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
-  uint e = ONE ? 0 : g.y, slot = ONE ? 0 : slots[g.z * 8 + e], row = g.x * 16 + sg * 4; if (slot == 0xffffffffu) return;   // an empty chair
-  ulong wo = (ulong(slot) * 512 + row) * 256 + l * 2, so = (ulong(slot) * 512 + row) * 32 + l / 4; gw += wo; uw += wo; gs += so; gb += so; us += so; ub += so;
-  device const bf4* v = (device const bf4*)(x + g.z * 2048) + l * 4; float4 G = 0, U = 0;
-  for (uint k = 0; k < 4; k++) {
-    float4 a = float4(v[0]), b = float4(v[1]), c = float4(v[2]), d = float4(v[3]); float sum = dot(a + b + c + d, float4(1));
-    for (uint r = 0; r < 4; r++) {
-      uint p = gw[r * 256], q = gw[r * 256 + 1]; G[r] += float(gs[r * 32]) * (dot(lo4(p), a) + dot(hi4(p), b) + dot(lo4(q), c) + dot(hi4(q), d)) + float(gb[r * 32]) * sum;
-      p = uw[r * 256]; q = uw[r * 256 + 1]; U[r] += float(us[r * 32]) * (dot(lo4(p), a) + dot(hi4(p), b) + dot(lo4(q), c) + dot(hi4(q), d)) + float(ub[r * 32]) * sum;
+// ---- experts: slots of the pool, written by the SSD. Neighbouring tokens share a quarter to two fifths of their experts, so the list names each expert once, with a bit for every token that wants it
+// and its share for each: the weights are read once. The list goes by the experts' numbers, so the sum of a token does not depend on who shares its pass. a = silu(gate . x) * (up . x) for four rows at a time
+constant bool ONE [[function_constant(4)]];   // the shared expert: its own weights, no slots, every token
+// four rows of an expert for the M tokens that want it; X and out: where each of them reads and writes. No branch inside: it would throw the sums out of the registers
+template <uint M> void expert(device const uint* gw, device const bf* gs, device const bf* gb, device const uint* uw, device const bf* us, device const bf* ub, device const bf* x, thread const uint* who, device bf* out, uint l) {
+#define EACH UN for (uint t = 0; t < M; t++)
+#define ROWS4 UN for (uint r = 0; r < 4; r++)
+  device const bf4* X[M]; EACH X[t] = (device const bf4*)(x + who[t] * 2048) + l * 4; float G[M][4], U[M][4]; EACH ROWS4 G[t][r] = U[t][r] = 0;
+  for (uint i = 0; i < 8; i++) { uint k = i / 2, h = i % 2;   // not unrolled: eight times this no longer fits the cache for instructions, 10 times slower
+    float4 u[M], v[M]; float sum[M]; EACH { float4 a = float4(X[t][k * 128 + h * 2]), b = float4(X[t][k * 128 + h * 2 + 1]); sum[t] = dot(a + b, float4(1)); u[t] = float4(a.xz, b.xz); v[t] = float4(a.yw, b.yw); }
+    ROWS4 {
+      uint p = gw[r * 256 + k * 64 + h]; float4 a = even(p), b = odd(p); float s = gs[r * 32 + k * 8], z = gb[r * 32 + k * 8]; EACH G[t][r] += s * (dot(a, u[t]) + dot(b, v[t])) + z * sum[t];
+      p = uw[r * 256 + k * 64 + h]; a = even(p); b = odd(p); s = us[r * 32 + k * 8]; z = ub[r * 32 + k * 8]; EACH U[t][r] += s * (dot(a, u[t]) + dot(b, v[t])) + z * sum[t];
     }
-    gw += 64; uw += 64; gs += 8; gb += 8; us += 8; ub += 8; v += 128;
   }
-  G = simd_sum(G); U = simd_sum(U); if (l == 0) ((device bf4*)(out + (g.z * (ONE ? 1 : 8) + e) * 512 + row))[0] = bf4(silu(G) * U);
+  EACH { float4 a = simd_sum(float4(G[t][0], G[t][1], G[t][2], G[t][3])), b = simd_sum(float4(U[t][0], U[t][1], U[t][2], U[t][3])); if (l == 0) ((device bf4*)(out + who[t] * 512))[0] = bf4(silu(a) * b); }
 }
-// sum of the eight experts by their weights and the shared one by its gate
+kernel void exp_in(device const uint* gw [[buffer(0)]], device const bf* gs [[buffer(1)]], device const bf* gb [[buffer(2)]], device const uint* uw [[buffer(3)]], device const bf* us [[buffer(4)]], device const bf* ub [[buffer(5)]],
+                   device const bf* x [[buffer(6)]], volatile coherent(system) device const uint2* list [[buffer(7)]], device bf* out [[buffer(8)]], constant uint& t0 [[buffer(9)]],
+                   uint2 g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
+  uint e = ONE ? 0 : g.y, slot = 0, m = (1 << TT) - 1, row = g.x * 16 + sg * 4; if (!ONE) { slot = list[e].x; m &= list[e].y >> t0; if (!m) return; }
+  ulong wo = (ulong(slot) * 512 + row) * 256 + l * 2, so = (ulong(slot) * 512 + row) * 32 + l / 4; gw += wo; uw += wo; gs += so; gb += so; us += so; ub += so; x += t0 * 2048; out += (e * 8 + t0) * 512 + row;
+  uint n = popcount(m), who[4]; UN for (uint t = 0; t < 4; t++) { who[t] = ctz(m); m &= m - 1; }
+#define GO(M) expert<M>(gw, gs, gb, uw, us, ub, x, who, out, l)
+  if (ONE) { if (TT == 1) GO(1); else if (TT == 2) GO(2); else if (TT == 3) GO(3); else GO(4); }
+  else if (n == 1) GO(1); else if (TT > 1 && n == 2) GO(2); else if (TT > 2 && n == 3) GO(3); else if (TT > 3) GO(4);
+}
+// for each token the sum of its experts by their shares, and the shared one by its gate. Each token on its own: these weights are a third of an expert, and sums for several tokens at once were slower
 kernel void exp_out(device const uint* w [[buffer(0)]], device const bf* s [[buffer(1)]], device const bf* b [[buffer(2)]], device const uint* w1 [[buffer(3)]], device const bf* s1 [[buffer(4)]], device const bf* b1 [[buffer(5)]],
-                    device const bf* a [[buffer(6)]], device const bf* a1 [[buffer(7)]], volatile coherent(system) device const uint* slots [[buffer(8)]], volatile coherent(system) device const float* share [[buffer(9)]], device const bf* gate [[buffer(10)]],
-                    device bf* out [[buffer(11)]], uint2 g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
-  uint row = g.x * 16 + sg * 4, t = g.y; float4 acc = 0;
-  for (uint e = 0; e < 9; e++) {
-    bool one = e == 8; device const bf4* v = (device const bf4*)(one ? a1 + t * 512 : a + (t * 8 + e) * 512) + l * 4; float4 p = float4(v[0]), q = float4(v[1]), c = float4(v[2]), d = float4(v[3]); float sum = dot(p + q + c + d, float4(1)), k = one ? sig(gate[t]) : share[t * 8 + e];
-    if (!one && slots[t * 8 + e] == 0xffffffffu) continue;
-    ulong at = ulong(one ? 0 : slots[t * 8 + e]) * 2048 + row; device const uint* W = (one ? w1 : w) + at * 64 + l * 2; device const bf* S = (one ? s1 : s) + at * 8 + l / 4; device const bf* B = (one ? b1 : b) + at * 8 + l / 4;
-    for (uint r = 0; r < 4; r++) { uint m = W[r * 64], n = W[r * 64 + 1]; acc[r] += k * (float(S[r * 8]) * (dot(lo4(m), p) + dot(hi4(m), q) + dot(lo4(n), c) + dot(hi4(n), d)) + float(B[r * 8]) * sum); }
+                    device const bf* a [[buffer(6)]], device const bf* a1 [[buffer(7)]], volatile coherent(system) device const uint2* list [[buffer(8)]], volatile coherent(system) device const float* share [[buffer(9)]], device const bf* gate [[buffer(10)]],
+                    device bf* out [[buffer(11)]], constant uint& most [[buffer(12)]], uint2 g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
+  uint row = g.x * 16 + sg * 4, t = g.y; float acc[4]; ROWS4 acc[r] = 0; bool one = false;
+  for (uint e = 0; !one; e++) {
+    one = e == most || list[e].x == 0xffffffffu; if (!one && !(list[e].y >> t & 1)) continue;   // the shared expert comes last
+    ulong at = ulong(one ? 0 : list[e].x) * 2048 + row; device const uint* W = (one ? w1 : w) + at * 64 + l * 2; device const bf* S = (one ? s1 : s) + at * 8 + l / 4; device const bf* B = (one ? b1 : b) + at * 8 + l / 4;
+    device const bf4* V = (device const bf4*)(one ? a1 + t * 512 : a + (e * 8 + t) * 512) + l * 4; float k = one ? sig(gate[t]) : share[e * 8 + t]; float4 c = float4(V[0]), d = float4(V[1]), f = float4(V[2]), h = float4(V[3]); float sum = dot(c + d + f + h, float4(1));
+    ROWS4 { uint p = W[r * 64], q = W[r * 64 + 1]; acc[r] += k * (float(S[r * 8]) * (dot(lo4(p), c) + dot(hi4(p), d) + dot(lo4(q), f) + dot(hi4(q), h)) + float(B[r * 8]) * sum); }
   }
-  acc = simd_sum(acc); if (l == 0) ((device bf4*)(out + t * 2048 + row))[0] = bf4(acc);
+  float4 y = simd_sum(float4(acc[0], acc[1], acc[2], acc[3])); if (l == 0) ((device bf4*)(out + t * 2048 + row))[0] = bf4(y);
 }
 
 // ---- the n-gram table: gate per stream, then a sparse convolution over the last tokens
@@ -216,8 +226,8 @@ kernel void head_in(device const bf* h [[buffer(0)]], device const bf* hw [[buff
 }
 kernel void head_sum(device const bf* four [[buffer(0)]], device const bf* e [[buffer(1)]], device bf* out [[buffer(2)]], uint2 p [[thread_position_in_grid]]) { uint i = p.y * 8192 + p.x; out[i] = bf(float(four[i]) + float(e[p.y * 2048 + p.x % 2048])); }
 // the eight best of those experts that the head has kept, and their shares
-kernel void head_pick(device const bf* z [[buffer(0)]], device const uint* map [[buffer(1)]], device uint* slots [[buffer(2)]], device float* share [[buffer(3)]]) {
+kernel void head_pick(device const bf* z [[buffer(0)]], device const uint* map [[buffer(1)]], device uint2* list [[buffer(2)]], device float* share [[buffer(3)]]) {
   float v[8]; uint at[8]; for (uint j = 0; j < 8; j++) { v[j] = -INFINITY; at[j] = 0; }
   for (uint i = 0; i < 256; i++) { if (map[i] == 0xffffffffu) continue; float x = z[i]; if (x <= v[7]) continue; uint j = 7; while (j > 0 && v[j - 1] < x) { v[j] = v[j - 1]; at[j] = at[j - 1]; j--; } v[j] = x; at[j] = map[i]; }
-  float sum = 0; for (uint j = 0; j < 8; j++) sum += exp(v[j] - v[0]); for (uint j = 0; j < 8; j++) { slots[j] = at[j]; share[j] = exp(v[j] - v[0]) / sum; }
+  float sum = 0; for (uint j = 0; j < 8; j++) sum += exp(v[j] - v[0]); for (uint j = 0; j < 8; j++) { list[j] = uint2(at[j], 1); share[j * 8] = exp(v[j] - v[0]) / sum; }
 }
