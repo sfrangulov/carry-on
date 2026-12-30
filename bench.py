@@ -1,12 +1,12 @@
 """bench.py [GB] [TOKENS] [BLOCKS] [TASK...]: speed of writing and whether blocks give the same text as one token at a time."""
 import os, sys, time, numpy as np, mlx.core as mx, dream
 from transformers import AutoTokenizer
-gb = float(sys.argv[1]) if len(sys.argv) > 1 else 4; N = int(sys.argv[2]) if len(sys.argv) > 2 else 96
-blocks = [None if b == "auto" else int(b) for b in (sys.argv[3] if len(sys.argv) > 3 else "1,4,auto").split(",")]
 TASKS = {"ru": "Расскажи простыми словами, почему небо голубое, а закат красный. Ответь в трёх абзацах.",
          "code": "Write a Python function that parses a cron expression and returns the next run time. Include type hints and handle ranges, lists and steps.",
          "tool": "Исправь ошибку и верни файл целиком:\n```python\ndef mean(xs):\n    total = 0\n    for x in xs:\n        total += x\n    return total / len(x)\n\ndef median(xs):\n    xs = sorted(xs)\n    n = len(xs)\n    if n % 2:\n        return xs[n // 2]\n    return (xs[n // 2 - 1] + xs[n // 2]) / 2\n```"}
 if __name__ == "__main__":
+    gb = float(sys.argv[1]) if len(sys.argv) > 1 else 4; N = int(sys.argv[2]) if len(sys.argv) > 2 else 96
+    blocks = [None if b == "auto" else int(b) for b in (sys.argv[3] if len(sys.argv) > 3 else "1,4,auto").split(",")]
     t = time.time(); e = dream.Engine(gb=gb); e.guess = tuple(map(int, os.environ.get('GUESS', '8,6').split(','))); e.V.exact = 'EXACT' in os.environ; tok = AutoTokenizer.from_pretrained(e.model_path); print(f"start {time.time() - t:.1f} s, MLX holds {mx.get_active_memory() / 1e9:.2f} GB, {e.pool.n} slots", flush=True)
     stop = {tok.convert_tokens_to_ids("<|im_end|>"), tok.convert_tokens_to_ids("<|endoftext|>")}
     for name in sys.argv[4:] or TASKS:

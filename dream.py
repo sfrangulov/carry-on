@@ -73,6 +73,16 @@ class Rows(nn.Module):
         i = np.array(ids); w, s, b = (np.asarray(m[i]) for m in self._m)
         return mx.dequantize(mx.array(w), mx.array(s).view(mx.bfloat16), mx.array(b).view(mx.bfloat16), group_size=64, bits=4)
 
+def one_block(path):
+    """All dense weights in one piece of memory: MLX sees arrays, the Metal core sees the same bytes by their offsets."""
+    with open(path, "rb") as f:
+        n = struct.unpack("<Q", f.read(8))[0]; head = json.loads(f.read(n)); head.pop("__metadata__", None); size = max(v["data_offsets"][1] for v in head.values())
+        block = mx.zeros((size,), mx.uint8); mx.eval(block); m = memoryview(np.array(block, copy=False)).cast("B"); at = 0
+        while at < size: at += f.readinto(m[at:at + (1 << 28)])
+    kind = {"U32": mx.uint32, "BF16": mx.bfloat16, "I64": mx.int64}; names, offsets = [], []; w = []
+    for k, v in head.items(): a, b = v["data_offsets"]; w.append((k, block[a:b].view(kind[v["dtype"]]).reshape(v["shape"]))); names.append(k); offsets.append(a)
+    return block, names, offsets, w
+
 # ---------------------------------------------------------------- the pool
 class Pool:
     """Slots for experts, shared by the SSD (writes) and the GPU (reads). Slots 0..511 double as the belt for reading."""
@@ -84,9 +94,13 @@ class Pool:
         self.fd = [os.open(f"{home}/experts/{i:02d}.bin", os.O_RDONLY) for i in range(LAYERS)]
         for f in self.fd: fcntl.fcntl(f, fcntl.F_NOCACHE, 1)
         self.bytes = [memoryview(m).cast("B") for m in self.mem]
-        self.where = np.full((LAYERS, EXPERTS), -1, np.int32); self.owner = np.full(slots, -1, np.int32); self.stamp = np.zeros(slots, np.int64); self.now = 1
+        self.where = np.full((LAYERS, EXPERTS), -1, np.int32); self.owner = np.full(slots, -1, np.int32); self.stamp = np.zeros(slots, np.int64); self.clock = np.ones(1, np.int64)
         self.io = cf.ThreadPoolExecutor(12); self.ahead = cf.ThreadPoolExecutor(1); self.due = {}; self.zero()
         self.all = self.core(0, slots); self.belts = [self.core(EXPERTS * b, EXPERTS * (b + 1)) for b in (0, 1)]
+    @property
+    def now(self): return int(self.clock[0])
+    @now.setter
+    def now(self, v): self.clock[0] = v
     def zero(self): self.asked = self.missed = self.late = self.ahead_n = 0; self.wait = 0.0
     def core(self, a, b):
         g = SwitchGLU.__new__(SwitchGLU); nn.Module.__init__(g); g.num_experts = EXPERTS; g.activation = SwitchGLU.__init__.__defaults__[0]
@@ -167,8 +181,8 @@ class Engine:
         for i, l in enumerate(lm.model.layers): l.mlp.switch_mlp = Switch(self.pool, i)
         lm.model.embed_tokens = self.embed = Rows(f"{home}/embed.safetensors"); lm.set_dtype(mx.bfloat16)
         nn.quantize(lm, group_size=64, bits=4, class_predicate=lambda p, x: isinstance(x, nn.Linear) and ({"group_size": 64, "bits": 8} if p.endswith(("mlp.gate", "shared_expert_gate")) else True))
-        lm.load_weights(list(mx.load(f"{home}/dense.safetensors").items())); lm.eval(); mx.eval(lm.parameters()); self.layers, self.mixer = lm.model.layers, lm.model.hyper_connection_mixer
-        self.V = Maths(); self.guess = (8, 6); self.draft = None
+        self.dense, self.names, self.offsets, w = one_block(f"{home}/dense.safetensors"); lm.load_weights(w); lm.eval(); mx.eval(lm.parameters()); self.layers, self.mixer = lm.model.layers, lm.model.hyper_connection_mixer
+        self.V = Maths(); self.guess = (8, 6); self.draft = None; self.core = None
         if draft:
             raw = json.load(open(f"{draft}/config.json")); conf = dflash2.DFlash2Config.from_dict({**raw, "is_causal": False})
             conf.is_causal = bool(raw.get("is_causal")); d = dflash2.DFlash2DraftModel(conf)   # mlx-vlm's check refuses causal blocks, its attention can do them

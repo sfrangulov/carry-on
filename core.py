@@ -1,0 +1,66 @@
+"""The Metal core seen from Python: the same weights, pool and state as the MLX engine, one command buffer per pass."""
+import ctypes as C, os, subprocess, time
+import mlx.core as mx, numpy as np
+HERE = os.path.dirname(os.path.abspath(__file__)); T8 = 8
+
+def build():
+    lib, src = f"{HERE}/core/libcore.dylib", f"{HERE}/core/core.mm"
+    if not os.path.exists(lib) or os.path.getmtime(lib) < os.path.getmtime(src):
+        subprocess.run(["clang++", "-std=c++20", "-O3", "-fobjc-arc", "-shared", "-fPIC", "-framework", "Metal", "-framework", "Foundation", "-o", lib, src], check=True)
+    l = C.CDLL(lib); l.core_new.restype = C.c_void_p; l.core_error.restype = C.c_char_p; l.core_part.restype = C.c_void_p; l.core_room.restype = C.c_size_t
+    return l
+
+def ptr(a): return C.c_void_p(a.ctypes.data)
+def half(a): return np.array(a.astype(mx.bfloat16).view(mx.uint16))
+
+class Core:
+    STAT = ("asked", "missed", "late", "ahead", "wait_ms", "encode_ms", "run_ms", "gpu_ms")
+    def __init__(self, engine):
+        self.e, self.l = engine, build(); pool = engine.pool; self.c = C.c_void_p(self.l.core_new(open(f"{HERE}/core/core.metal").read().encode(), f"{os.path.dirname(mx.__file__)}/lib/mlx.metallib".encode())); self.check()
+        block = np.array(engine.dense, copy=False); off = (C.c_size_t * len(engine.offsets))(*engine.offsets); self.l.core_memory(self.c, "\n".join(engine.names).encode(), ptr(block), C.c_size_t(block.nbytes), off)
+        self.stat = np.zeros(8, np.float64); mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
+        self.l.core_pool(self.c, pool.n, mem, size, ptr(pool.where), ptr(pool.owner), ptr(pool.stamp), ptr(pool.clock), (C.c_int * 40)(*pool.fd), ptr(self.stat), 12)
+        self.l.core_ready(self.c, (C.c_int * len(engine.eyes))(*engine.eyes), len(engine.eyes)); self.check(); self.V = engine.cfg.vocab_size
+    def check(self):
+        e = self.l.core_error(self.c).decode()
+        if e: raise RuntimeError(e)
+    def view(self, what, shape, kind=np.uint16, i=-1):
+        p = self.l.core_part(self.c, what.encode(), i); return np.ctypeslib.as_array(C.cast(C.c_void_p(p), C.POINTER(C.c_uint8)), (int(np.prod(shape)) * np.dtype(kind).itemsize,)).view(kind).reshape(shape)
+    def begin(self, state, length, room=4096):
+        """Take over the state that reading left behind."""
+        self.e.pool.settle(); self.l.core_begin(self.c, length, length + room); self.length = length; cap = self.cap = self.l.core_room(self.c)
+        for i, c in enumerate(state):
+            if i % 4 != 3:
+                self.view("conv", (3, 8192), i=i)[:] = half(c[0])[0]; self.view("S", (32, 128, 128), np.float32, i)[:] = np.array(c[1].astype(mx.float32))[0]
+                if i == 1: self.view("ple", (9, 8192))[:] = half(c[2])[0]; self.past = np.array(c[3])[0].tolist()
+            else:
+                k, v, ik, _, bk, _ = c.state; self.view("K", (2, cap, 256), i=i)[:, :length] = half(k)[0]; self.view("V", (2, cap, 256), i=i)[:, :length] = half(v)[0]; self.view("IK", (cap, 128), i=i)[:length] = half(ik)[0]
+                self.view("BK", (cap // 4, 128), i=i)[:length // 4] = half(bk).reshape(-1, 128)[:length // 4]
+        self.keep = 0
+    def rows(self, ids):
+        """Token embeddings and the rows of the n-gram table."""
+        p = self.e.layers[1].ple.ple_embedding; eos = p.eos_token_id; t = self.past[-2:] + list(ids); n = len(ids); a, b, c = np.array(t[2:]), np.array(t[1:-1]), np.array(t[:-2]); c = np.where(b == eos, eos, c)
+        if not hasattr(self, "mult"): self.mult, self.size, self.at = (np.array(x) for x in (p.layer_multipliers, p.ngram_heads_vocab_sizes, p.ngram_heads_offsets))
+        m = self.mult; two = a * m[0] ^ b * m[1]; three = two ^ c * m[2]; i = np.concatenate([two[:, None] % self.size[:8], three[:, None] % self.size[8:]], axis=1) + self.at
+        return half(self.e.embed(np.array(ids))), half(p.ngram_embedding(mx.array(i)).reshape(n, 2048))
+    def step(self, ids, keep=None):
+        """One pass; keep: how many tokens of the pass before stay."""
+        keep = self.keep if keep is None else keep; self.past = (self.past + self.last[:keep])[-2:] if keep else self.past; self.length += keep; n = len(ids); emb, ng = self.rows(ids)
+        if self.length + n > self.cap: self.l.core_grow(self.c, self.length + n + 4096); self.cap = self.l.core_room(self.c)
+        if self.l.core_step(self.c, ptr(emb), ptr(ng), n, keep): self.check()
+        self.last = list(ids); self.keep = n; return self.view("logits", (n, self.V))
+    def end(self, state, keep=None):
+        """Give the state back to MLX, so that the next text can be read."""
+        keep = self.keep if keep is None else keep; self.past += self.last[:keep]; self.length += keep; self.keep = 0; n, cap = self.length, self.cap
+        if self.l.core_flush(self.c, keep): self.check()
+        back = lambda a: mx.array(a).view(mx.bfloat16)[None]
+        for i, c in enumerate(state):
+            if i % 4 != 3:
+                c[0] = back(self.view("conv", (3, 8192), i=i)); c[1] = mx.array(self.view("S", (32, 128, 128), np.float32, i))[None]
+                if i == 1: c[2] = back(self.view("ple", (9, 8192))); c[3] = mx.array(np.array(self.past[-2:], np.int64))[None]
+            else:
+                k, v = (back(self.view(w, (2, cap, 256), i=i)[:, :n]) for w in "KV"); pos = c.index_position_ids; more = mx.arange(pos.shape[-1], n, dtype=pos.dtype); more = mx.broadcast_to(more, (*pos.shape[:-1], n - pos.shape[-1]))
+                bk = self.view("BK", (cap // 4, 128), i=i)[:n // 4]; b0 = c.index_block_keys; b0 = b0 if b0 is None else back(bk).reshape(*b0.shape[:-2], n // 4, 128); c.state = (k, v, back(self.view("IK", (cap, 128), i=i)[:n]), mx.concatenate([pos, more], axis=-1), b0, c.index_block_ratio)
+        mx.eval([c.state for c in state]); return n
+    def taps(self, n): return mx.array(np.concatenate([self.view("seen", (len(self.e.eyes), T8, 2048))[j, :n] for j in range(len(self.e.eyes))], axis=-1)).view(mx.bfloat16)[None]
+def real(a): return (a.astype(np.uint32) << 16).view(np.float32)
