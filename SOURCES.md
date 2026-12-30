@@ -14,6 +14,11 @@ Checked at the source on 2026-12-31 (GitHub and Hugging Face APIs, licence files
 | llama.cpp | rival in the comparison | MIT | No |
 | coremltools | trials with the Neural Engine | BSD-3-Clause | No |
 | HumanEval (OpenAI) | quality test; the model's answers to it as texts for training | MIT | No |
+| Spec-Bench at fd2c1cd | speed on 13 kinds of questions | Apache-2.0 | No |
+| GSM8K (OpenAI) at 3101c7d | quality test, school maths | MIT | No |
+| IFEval (Google) at b58316b, with its judging code | quality test, following instructions | Apache-2.0 | No |
+| OpenAssistant oasst2, GrandMaster-PRO-MAX, glaive-function-calling-v2 | texts for the study of a network that names experts ahead (`studies/oracle`); nothing of it is in the engine | Apache-2.0 | Not now. Answers in the last two were written by other companies' models: ask before anything trained on them is published |
+| nvidia/OpenCodeInstruct | the same study | CC-BY-4.0 | Not now. NVIDIA must be named if something made from it is published |
 | claude-code-handbook-ru | test document, text for training | CC0, the user's own | No |
 
 Nothing here needs an agreement so far. The engine's own code has no licence yet: to publish it, choose one.
