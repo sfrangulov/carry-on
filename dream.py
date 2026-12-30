@@ -247,10 +247,12 @@ class Maths(Qwen4ExpBatchInvariantForward):
         return x, h, w, i, s, mx.sigmoid(self._linear(m.shared_expert_gate, x)) * self._feed_forward(m.shared_expert, x)
     def back(self, core, x, h, w, slots, s, shared): return self._inject((self._switch_glu(core, x, slots) * s[..., None]).sum(axis=-2) + shared, h, w)
 
-RAM = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9; LIBC = ctypes.CDLL(None)
+LIBC = ctypes.CDLL(None)
 def sysctl(name): v, n = ctypes.c_int(0), ctypes.c_size_t(4); LIBC.sysctlbyname(name.encode(), ctypes.byref(v), ctypes.byref(n), None, 0); return v.value
-def spare(): return (sysctl("kern.memorystatus_level") / 100 - .3) * RAM   # gigabytes to take before less than 30% of the memory is left for others; below 0: to give back
-def tight(): return sysctl("kern.memorystatus_vm_pressure_level") > 1   # macOS itself says that memory is short
+def pressure(): return sysctl("kern.memorystatus_vm_pressure_level")   # what macOS says itself, 1: calm, 2: short, 4: critical
+def free():
+    """Gigabytes nobody uses at all. kern.memorystatus_level will not do: it also counts what others lose to the compressor, so the more one takes the more it promises."""
+    v, n = (ctypes.c_uint32 * 64)(), ctypes.c_uint32(38); LIBC.host_statistics64(LIBC.mach_host_self(), 4, v, ctypes.byref(n)); return v[0] * os.sysconf("SC_PAGE_SIZE") / 1e9
 
 class Norm(language.Qwen4ExpRMSNorm):
     """The norm of the four streams, 2,048 numbers each: the model's formula in one kernel of our own, 1.4 ms down to 0.3 for 512 tokens."""
@@ -272,9 +274,9 @@ class Engine:
     home = float(os.environ.get("HOME_RULE", 0))   # how much of the experts' say may be missing in a layer rather than waited for, see choose() in core.mm; 0: every expert is waited for, bit for bit the model
     dare, sure = int(os.environ.get("DARE", 1)), float(os.environ.get("SURE", .3))   # how many tokens the look-ahead head may propose, and how sure it must be of all of them together
     trust = int(os.environ.get("TRUST", 99))   # an echo longer than this needs no word of the head; 99: the head always vouches, 32 against 29 tokens a second on edits and code
-    def __init__(self, home=HOME, gb=4.0):
-        """gb: memory for experts; 0: flexible, from 4 to 8 GB by what the Mac has to spare, less when it runs short."""
-        self.flexible = not gb; gb = gb or min(8, max(4, spare() - 2)); mx.set_cache_limit(600_000_000)   # more spare memory makes reading slower, not faster
+    def __init__(self, home=HOME, gb=4.0, polite=False):
+        """gb: memory for experts. polite: give some of it back while the Mac is short of memory; never more than gb."""
+        self.polite, self.gb = polite, gb; mx.set_cache_limit(600_000_000)   # more spare memory makes reading slower, not faster
         ix = json.load(open(f"{home}/index.json")); self.model_path = ix["model"]
         self.cfg = c = TextConfig(**{**{k: v for k, v in ix["text_config"].items() if v is not None and k in TextConfig.__dataclass_fields__}, "ple_storage": {"manifest": f"{home}/table.json"}})
         self.pool = Pool(home, max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.lm = lm = LanguageModel(c)
@@ -289,11 +291,11 @@ class Engine:
         if self.core: self.core.rest()
         self.pool.let_go(); self.pool.take(max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.pool.fill()
         if self.core: self.core.pool(self.pool)
-    def fit(self, tokens=0, writing=False):
-        """Give memory back when others need it, take more when nobody does. tokens: how many are about to be read, 45 KB each."""
-        if not self.flexible: return
-        have = self.pool.n * EXPERT / 1e9; t = tight(); want = min(8, max(3, have / 2)) if t else min(8, max(4, have + spare() - tokens * 45e-6))
-        if want < have - .7 or want > have + 1 and not writing and not t: self.resize(want)
+    def fit(self):
+        """While macOS is short of memory: 3 GB, in a critical moment 2. Back to the full size when all is calm and the memory is really free."""
+        if not self.polite: return
+        have, p = self.pool.n * EXPERT / 1e9, pressure(); want = min(self.gb, 3 if p == 2 else 2 if p > 2 else self.gb)
+        if want < have - .1 or want > have + .1 and free() > want - have + 1: self.resize(want)
     def fresh(self): return [ArraysCache(size=4 if "ple" in l else 2) if l.is_linear else QSAKVCache() for l in self.layers]
     def read(self, ids, state, tick=None):
         """The text goes through the model; returns the last hidden row."""
@@ -346,7 +348,7 @@ class Engine:
                     if b in stop or j == len(prop) or b != prop[j]: break
                 keep = len(new); self.passes += 1; self.took.append((len(prop) + 1, keep)); done += keep; echo.add(new, len(prop))
                 if pace: t = max(t + keep / pace, time.monotonic() - .5); time.sleep(max(0, t - time.monotonic()))
-                if self.passes % 32 == 0: self.fit(writing=True)
+                if self.passes % 32 == 0: self.fit()
                 yield from new
         finally: self.length = core.end(state, keep)
 

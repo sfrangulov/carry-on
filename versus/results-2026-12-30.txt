@@ -12,3 +12,44 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 '
+== 2026-12-30 23:54, Now drawing from 'Battery Power'
+ours, exact, 4 GB |   ru: 39.4 tok/s over 200, first token 0.9 s, reading 50 tokens at 59 a second | Footprint: 5769 MB | 25.7 W (GPU 14.2, CPU 4.7, memory 3.7) = 0.65 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
+   disturbed: llama.cpp 4 GB   ru: 9.9 tok/s over 200, reading 50 tokens at 18 a second | Footprint: 4492 MB, with file pages 6.0 GB | 8.2 W (GPU 2.8,
+llama.cpp 4 GB |   ru: 9.3 tok/s over 200, reading 50 tokens at 17 a second | Footprint: 4494 MB, with file pages 6.0 GB | 7.5 W (GPU 2.5, CPU 2.3, memory 1.4) = 0.81 J a token | 'Небо днём голубое из-за так называемого рэлеевского рассеяния. Солнечный свет вы'
+moe_offload 4 GB | ru: first token 3.4 s, reading 50 tokens at 15 a second, then 6.8 tok/s over 201 tokens | peak MLX 7.0 GB, Footprint: 6971 MB | 11.5 W (GPU 1.4, CPU 6.9, memory 1.4) = 1.69 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попадают в слои воздуха, они сталкив'
+ours, exact, 6 GB |   ru: 46.2 tok/s over 200, first token 0.6 s, reading 50 tokens at 79 a second | Footprint: 7680 MB | 25.7 W (GPU 15.2, CPU 3.4, memory 3.9) = 0.56 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
+ours, --quick, 4 GB |   ru: 47.3 tok/s over 200, first token 0.9 s, reading 50 tokens at 59 a second | Footprint: 5771 MB | 25.0 W (GPU 14.9, CPU 3.2, memory 3.7) = 0.53 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
+ours, exact, 4 GB |   code: 34.4 tok/s over 200, first token 1.0 s, reading 50 tokens at 51 a second | Footprint: 5772 MB | 23.2 W (GPU 14.0, CPU 3.2, memory 3.2) = 0.67 J a token | '```python
+from datetime import datetime, timedelta
+from typing import Optional, '
+llama.cpp 4 GB |   code: 5.8 tok/s over 200, reading 50 tokens at 16 a second | Footprint: 4496 MB, with file pages 6.2 GB | 3.8 W (GPU 1.5, CPU 0.9, memory 0.9) = 0.66 J a token | '```python
+from datetime import datetime, timedelta
+from typing import Optional
+
+'
+   disturbed: moe_offload 4 GB code: first token 3.5 s, reading 50 tokens at 14 a second, then 5.4 tok/s over 201 tokens | peak MLX 7.0 GB, Footprint:
+from datetime import datetime, timedelta
+from typing import Optional, Set
+
+
+def pars
+   disturbed: moe_offload 4 GB code: first token 3.6 s, reading 50 tokens at 14 a second, then 5.2 tok/s over 201 tokens | peak MLX 7.0 GB, Footprint:
+from datetime import datetime, timedelta
+from typing import Optional, Set
+
+
+def parse_cro
+   disturbed: moe_offload 4 GB code: first token 3.8 s, reading 50 tokens at 13 a second, then 5.2 tok/s over 201 tokens | peak MLX 7.0 GB, Footprint:
+from datetime import datetime, timedelta
+from typing import Optional, Set
+
+
+def parse_cro
+   disturbed: moe_offload 4 GB code: first token 3.7 s, reading 50 tokens at 14 a second, then 4.8 tok/s over 201 tokens | peak MLX 7.0 GB, Footprint:
+from datetime import datetime, timedelta
+from typing import Optional, Set\
+   disturbed: moe_offload 4 GB code: first token 3.6 s, reading 50 tokens at 14 a second, then 5.1 tok/s over 201 tokens | peak MLX 7.0 GB, Footprint:
+from datetime import datetime, timedelta
+from typing import Optional, Set
+
+   stopped by hand at 00:04 to test the server first; code without moe_offload, 6 GB and --quick, edit and long follow below

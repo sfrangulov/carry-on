@@ -1,6 +1,6 @@
 # Dream engine: Qwen4-35B-A3B on a 16 GB M2 Pro
 
-The full model in the same 4 bits as on a Mac with 48 GB and more, no experts skipped, in 5.8 to 10 GB of memory instead of about 35. Our own engine: MLX with kernels of ours reads the text, a Metal core of about 600 lines writes the answer.
+The full model in the same 4 bits as on a Mac with 48 GB and more, no experts skipped, in 5.8 GB of memory instead of about 35. Our own engine: MLX with kernels of ours reads the text, a Metal core of about 600 lines writes the answer.
 
 ## Start
 
@@ -17,7 +17,7 @@ MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed. T
 
 | Option | Meaning |
 |---|---|
-| `--gb 4` | memory for experts, the rest takes 1.8 GB more. By default flexible: 4 to 8 GB by what the Mac has to spare, less when macOS runs short, also in the middle of an answer. The text does not depend on it |
+| `--gb 4` | memory for experts at most, the rest takes 1.8 GB more. 6 writes quicker. While macOS is short of memory the engine goes down to 3 or 2 GB, also in the middle of an answer, and never takes more than this. The text does not depend on it |
 | `--quick` | **not the exact model**: an expert with a small say that is not in memory is left out instead of waited for. See "Quick mode" |
 | `--pace 15` | not more tokens a second than this: less power, a cooler Mac |
 | `--idle 15` | after so many minutes without work the model leaves the memory; back in 2.4 s |
@@ -95,7 +95,14 @@ Reading:
 
 `--quick` leaves the chair of a missing expert empty when its say in the layer is small (the root of the sum of the squared shares left out stays below 0.09). The answers are then those of a slightly different model, and they depend on what happens to lie in memory. That is why it is off by default and why its figures stand on lines of their own.
 
-QUICKTABLE
+| HumanEval, 164 small functions with hidden tests, greedy, thoughts off | Exact | `--quick` |
+|---|---|---|
+| Solved | 152 | 149 |
+| Against exact | | won 1, lost 4 (sign test p = 0.38) |
+| The same text as exact | 164 | 114 |
+| Speed in this test | 30.6 tok/s | 34.3 tok/s |
+
+So the loss is not proven and neither is equal quality. `tests/humaneval.py` repeats it, the answers lie in `results/humaneval.jsonl`.
 
 ## What did not pay
 
