@@ -1,0 +1,4 @@
+== 2026-12-30 21:10, Now drawing from 'AC Power'
+   disturbed: ours 4 GB   ru: 34.8 tok/s over 200, first token 0.9 s | Footprint: 5611 MB | 26.7 W (GPU 10.1, CPU 9.7, memory 3.7) = 0.77 J a token ! 
+ours 4 GB |   ru: 36.8 tok/s over 200, first token 0.8 s | Footprint: 5610 MB | 20.3 W (GPU 10.8, CPU 2.8, memory 3.6) = 0.55 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
+   disturbed: llama.cpp 4 GB   ru: 9.4 tok/s over 200 | Footprint: 4368 MB, with file pages 6.0 GB | 33.1 W (GPU 2.6, CPU 25.9, memory 2.3) = 3.50 J a

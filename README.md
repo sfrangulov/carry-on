@@ -1,27 +1,84 @@
 # Dream engine: Qwen4-35B-A3B on a 16 GB M2 Pro
 
-Goal: the same 4-bit weights as on the bigger Mac, no experts skipped, 25 tokens/s and more without running hot.
-Idea: a small draft proposes a block, the full model checks it in short bursts; at night the draft learns from the day's tasks.
+The full model in the same 4 bits as on a Mac with 48 GB and more, no experts skipped, in 5.6 GB of memory instead of about 35. Our own engine: MLX reads the text, a Metal core of about 500 lines writes the answer.
 
-State on 2026-12-30: **reading works on the real model** (`dream.py`), answers from it are right; writing fast is the next piece. Model: lmstudio-community/Qwen4-35B-A3B-MLX-4bit at 6a3a6ed, repacked by layers into `~/.cache/dream-engine` (30 GB).
+## Start
 
-| Check | Result | Files |
-|---|---|---|
-| SSD, random reads of one expert (1.77 MB) | 6.6 GB/s from 4 threads on | `ssd/random_read.c` |
-| GPU + memory power, a load that reads as much memory as the model | flat out 24 W; 25 tok/s one by one 5.4 W; in blocks of 4 with 3 accepted 3 W | `heat/`, two runs each |
-| **Conveyor**: the document stays, the model rides past it layer by layer (random weights, mlx-vlm's Qwen4 layers) | 10,000 tokens in 37.5 to 38.6 s, 2.4 to 2.9 GB of memory; 2,000 in 7.9 s with 1.7 GB; waits for the SSD 0.1 s; equal to the bit to reading in chunks (8 layers, 4,096 tokens). The goal was 30 s in 2 GB: missed | `conveyor/` |
-| **Real model** read the first 12,016 tokens of the public handbook | 50.6 s, 237 tok/s, waited for the SSD 0.1 s, 3.1 GB at the peak; saved state 350 MB | `dream.py read` |
-| Six answers at once from the saved state, right answers fixed before the run | with the document 3 of 3 right, without it 3 of 3 "don't know"; 33 s for 10 rides of the model, 3.7 GB at the peak | `answers-2026-12-30.txt` |
-| Draft copied from past sessions, no neural net | no use: tokens per pass 1.22 to 1.26 in prose, 1.72 to 1.76 in code | `archive/` |
-| Draft trained on the model's own agent work | 3.41 to 5.58 tokens a pass on agent turns, chat 2.73 to 2.79 | reported by dari-ai/Qwen4-35B-A3B-DFlash2-Agent, not checked here |
+```
+uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r requirements.txt
+.venv/bin/python dream.py pack MODEL ~/.cache/dream-engine/qwen4-35b-a3b-4bit-half     # once, a minute, 30 GB
+./dream chat                 # in the terminal: /file, /think, /new, /quit
+./dream serve                # OpenAI chat API at http://127.0.0.1:8765/v1
+```
 
-Limits: the power load does less arithmetic than the model and leaves out the SSD and the draft. The archive holds texts of Claude, not of Qwen4.
-Others on 16 GB Macs, their own figures: 25 tok/s (M4) and 22.5 (M2 Pro, reading at 21 tok/s) are both the 2-bit UD-IQ2_XXS with 9 to 11.6 GB taken.
-Not known yet: expert cache hits of Qwen4, tokens accepted on the user's own tasks, real speed.
+MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed. The core builds itself with clang at the first start (Xcode command line tools).
 
-## To compare before any claim
+| Option | Meaning |
+|---|---|
+| `--gb 4` | memory for experts; the rest takes 1.6 GB more. 6 writes quicker |
+| `--pace 15` | not more tokens a second than this: less power, a cooler Mac |
+| `--idle 15` | after so many minutes without work the model leaves the memory; back in 2.4 s |
+| `--no-think` | answers without thoughts |
+| `--no-save` | nothing is written to the disk |
 
-Same weights, same 4 bits, same memory, same tasks, on this Mac:
+Long texts read once are kept in `~/.cache/dream-engine/states-half` (token numbers and the model's state, up to 6 GB, on this Mac only): the text can be restored from them, so use `--no-save` for private papers. The server listens on this Mac only and refuses pages from other sites.
 
-- mlx-vlm `moe_offload`: a ready mode of the library our maths comes from. It also keeps the experts used last in memory and reads the rest from the SSD. In the code ours differs in reading a text layer by layer and in the SSD writing straight into shared memory. Not run here yet.
-- llama.cpp with the model mapped from the disk.
+## Results, 2026-12-30
+
+The same questions, greedy, thoughts off, 4 GB of memory for experts, one engine at a time, only undisturbed runs. Power is the whole chip by macmon, without the SSD.
+
+| Engine | Russian prose | Code | J a token | Own memory |
+|---|---|---|---|---|
+| **This engine** | 36.8 tok/s | 26.9 | 0.55 to 0.66 | 5.6 GB |
+| llama.cpp 1.2.0, its best way (`--cpu-moe --no-repack --moe-cache-mib 3815`) | 10.9 | 7.1 | 0.74 to 0.80 | 4.4 to 4.6 GB and pages of the file |
+| llama.cpp by default | 0.9 | | | all memory taken |
+| mlx-vlm 0.8.6 `moe_offload`, the n-gram table moved to the disk by us (without that it runs out of memory) | 7.8 | 5.4 | 1.3 to 1.8 | 7.1 GB |
+
+`versus/all.sh` measures all of this again and repeats every run that other programs disturbed; its figures lie in `versus/results-DAY.txt`.
+
+Quality is judged against the same weights computed in float32. KL is the distance between the distributions of the next token.
+
+| Check | Result |
+|---|---|
+| Blocks of 1 to 8 tokens, with experts late or in time | the same bits, over 1,000 tokens |
+| Loss on real texts, 1,500 tokens each, core against MLX | prose +0.006 +- 0.008, code -0.011 +- 0.003 (the core is no worse) |
+| Reading, 2,499 tokens of code, KL from float32 | 0.0053; in bfloat16, as the model is published, 0.0111 |
+| Writing, 100 tokens, KL from float32 | core 0.032, MLX 0.037; the same first choice 0.91 and 0.90 |
+| A document of 10,000 tokens through the server | 3 of 3 answers right; the first after 32 s, the next after 1.8 s, after a restart 6 s |
+| Server: tools, stream, stop strings, a client that leaves, two at once, sleep and return | all pass |
+
+## How it works
+
+1. **A pool of experts.** One piece of memory holds the experts used most in the last 2, 20 and 200 tokens. The SSD writes straight into it, the GPU reads straight from it, nothing is copied. 15% fewer reads than "last used stays".
+2. **One command for a whole pass.** The GPU does not go back to the processor between layers. It writes down which experts it wants and waits on a flag in shared memory until they are there.
+3. **Running ahead.** While the SSD brings an expert, the GPU goes on without it, only to learn what the next layer will want. That names 9 of 10 later misses. The draft result is thrown away, the real one stays the same to the bit. Code is written 24 to 30% quicker.
+4. **float16 in place of bfloat16.** An M2 has no bfloat16 in hardware. All scales of the experts fit float16 without loss and the products run 1.45 times quicker, with 11 bits in place of 8.
+5. **The text as its own draft.** When the last three tokens have stood in the text before, what followed them is proposed again and checked in one pass. Edits of code gain about a quarter, other texts lose nothing. It does as well as a draft network of 0.8 GB, which is gone.
+6. **Reading: the text stands still, the model rides past it.** Layer after layer comes from the SSD while the one before is computed.
+
+## What did not pay
+
+| Idea | Why it was dropped |
+|---|---|
+| Naming experts from the text of the last token | finds 20 to 26% of the misses, most reads for nothing |
+| Guessing a layer ahead all the time | 1% quicker for twice the reads; only while waiting it pays (3) |
+| Splitting an expert's read into parts | the SSD needs 0.5 ms for one expert either way |
+| A draft from past sessions | 1.2 to 1.8 tokens a pass |
+| DFlash2 draft network | no better than (5) on our tasks |
+| Rust for the Python part | at most 2 of 29 ms a token are outside the GPU and the SSD |
+
+## Limits
+
+- 60 to 100 tokens a second are not reached. A pass costs 16 ms on the GPU and 9 to 20 ms of waiting for the SSD.
+- Reading is bound by the GPU: about 330 to 400 tokens a second.
+- One question at a time; others wait. Text only, no pictures. One model: the shaders know its sizes.
+- The rivals were run by us once on three questions each. llama.cpp uses another 4-bit packing (UD-IQ4_XS) of the same model.
+
+## Later
+
+- About 2 ms a token (7%) are left outside the GPU and the SSD: preparing the next command while the GPU works, the table's rows in C++.
+- Give memory back when macOS runs short.
+
+## Files
+
+`dream.py` weights, pool, reading, writing loop; `core/` and `core.py` the Metal core; `talk.py` chat template, saved states, tools; `serve.py` chat and server. `tests/` exactness, quality, server; `measure/` speed; `versus/` rivals and power (`versus/all.sh` runs everything); `studies/` experiments of the way here, some need older commits.
