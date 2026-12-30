@@ -188,18 +188,25 @@ kernel void exp_in(device const uint* gw [[buffer(0)]], device const bf* gs [[bu
   if (ONE) { if (TT == 1) GO(1); else if (TT == 2) GO(2); else if (TT == 3) GO(3); else GO(4); }
   else if (n == 1) GO(1); else if (TT > 1 && n == 2) GO(2); else if (TT > 2 && n == 3) GO(3); else if (TT > 3) GO(4);
 }
-// for each token the sum of its experts by their shares, and the shared one by its gate. Each token on its own: these weights are a third of an expert, and sums for several tokens at once were slower
-kernel void exp_out(device const uint* w [[buffer(0)]], device const bf* s [[buffer(1)]], device const bf* b [[buffer(2)]], device const uint* w1 [[buffer(3)]], device const bf* s1 [[buffer(4)]], device const bf* b1 [[buffer(5)]],
-                    device const bf* a [[buffer(6)]], device const bf* a1 [[buffer(7)]], volatile coherent(system) device const uint2* list [[buffer(8)]], volatile coherent(system) device const float* share [[buffer(9)]], device const bf* gate [[buffer(10)]],
-                    device bf* out [[buffer(11)]], constant uint& most [[buffer(12)]], uint2 g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
-  uint row = g.x * 16 + sg * 4, t = g.y; float acc[4]; ROWS4 acc[r] = 0; bool one = false;
-  for (uint e = 0; !one; e++) {
-    one = e == most || list[e].x == 0xffffffffu; if (!one && !(list[e].y >> t & 1)) continue;   // the shared expert comes last
-    ulong at = ulong(one ? 0 : list[e].x) * 2048 + row; device const uint* W = (one ? w1 : w) + at * 64 + l * 2; device const bf* S = (one ? s1 : s) + at * 8 + l / 4; device const bf* B = (one ? b1 : b) + at * 8 + l / 4;
-    device const bf4* V = (device const bf4*)(one ? a1 + t * 512 : a + (e * 8 + t) * 512) + l * 4; float k = one ? sig(gate[t]) : share[e * 8 + t]; float4 c = float4(V[0]), d = float4(V[1]), f = float4(V[2]), h = float4(V[3]); float sum = dot(c + d + f + h, float4(1));
-    ROWS4 { uint p = W[r * 64], q = W[r * 64 + 1]; acc[r] += k * (float(S[r * 8]) * (dot(lo4(p), c) + dot(hi4(p), d) + dot(lo4(q), f) + dot(hi4(q), h)) + float(B[r * 8]) * sum); }
+// the way back: first what each expert says to each token that asked, then for each token the sum by shares, in the order of the list
+template <uint M> void answer(device const uint* W, device const bf* S, device const bf* B, device const bf* a, thread const uint* who, device float* out, uint l) {
+  device const bf4* V[M]; EACH V[t] = (device const bf4*)(a + who[t] * 512) + l * 4; float acc[M][4]; EACH ROWS4 acc[t][r] = 0;
+  _Pragma("clang loop unroll(disable)") for (uint h = 0; h < 2; h++) {
+    float4 u[M], v[M]; float sum[M]; EACH { float4 c = float4(V[t][h * 2]), d = float4(V[t][h * 2 + 1]); sum[t] = dot(c + d, float4(1)); u[t] = float4(c.xz, d.xz); v[t] = float4(c.yw, d.yw); }
+    ROWS4 { uint q = W[r * 64 + h]; float4 c = even(q), d = odd(q); float y = S[r * 8], z = B[r * 8]; EACH acc[t][r] += y * (dot(c, u[t]) + dot(d, v[t])) + z * sum[t]; }
   }
-  float4 y = simd_sum(float4(acc[0], acc[1], acc[2], acc[3])); if (l == 0) ((device bf4*)(out + t * 2048 + row))[0] = bf4(y);
+  EACH { float4 y = simd_sum(float4(acc[t][0], acc[t][1], acc[t][2], acc[t][3])); if (l == 0) ((device float4*)(out + who[t] * 2048))[0] = y; }
+}
+kernel void exp_out(device const uint* w [[buffer(0)]], device const bf* s [[buffer(1)]], device const bf* b [[buffer(2)]], device const bf* a [[buffer(3)]], volatile coherent(system) device const uint2* list [[buffer(4)]], device float* out [[buffer(5)]], constant uint& t0 [[buffer(6)]],
+                    uint2 g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
+  uint e = g.y, m = list[e].y >> t0 & ((1 << TT) - 1); if (!m) return; ulong at = ulong(list[e].x) * 2048 + g.x * 16 + sg * 4; w += at * 64 + l * 2; s += at * 8 + l / 4; b += at * 8 + l / 4; a += (e * 8 + t0) * 512; out += (e * 8 + t0) * 2048 + g.x * 16 + sg * 4;
+  uint n = popcount(m), who[4]; UN for (uint t = 0; t < 4; t++) { who[t] = ctz(m); m &= m - 1; }
+  if (n == 1) answer<1>(w, s, b, a, who, out, l); else if (TT > 1 && n == 2) answer<2>(w, s, b, a, who, out, l); else if (TT > 2 && n == 3) answer<3>(w, s, b, a, who, out, l); else if (TT > 3) answer<4>(w, s, b, a, who, out, l);
+}
+kernel void exp_sum(device const float* said [[buffer(0)]], device const bf* one [[buffer(1)]], volatile coherent(system) device const uint2* list [[buffer(2)]], volatile coherent(system) device const float* share [[buffer(3)]], device const bf* gate [[buffer(4)]], device bf* out [[buffer(5)]], constant uint& most [[buffer(6)]],
+                    uint t [[threadgroup_position_in_grid]], uint i [[thread_index_in_threadgroup]]) {
+  uint at[8], n = 0; float k[8]; for (uint e = 0; e < most && n < 8; e++) if (list[e].y >> t & 1) { at[n] = e * 8 + t; k[n++] = share[e * 8 + t]; }
+  float one_ = sig(gate[t]); for (uint j = i; j < 512; j += 256) { float4 y = 0; for (uint e = 0; e < n; e++) y += k[e] * ((device const float4*)(said + at[e] * 2048))[j]; ((device bf4*)(out + t * 2048))[j] = bf4(y + one_ * float4(((device const bf4*)(one + t * 2048))[j])); }
 }
 
 // ---- the n-gram table: gate per stream, then a sparse convolution over the last tokens
