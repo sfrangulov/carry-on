@@ -212,11 +212,12 @@ class Engine:
             if i in self.eyes: seen.append(V._hyper_connection(self.mixer, h))
         return V._hyper_connection(self.mixer, h), mx.concatenate(seen, axis=-1) if seen else None
     def logits(self, hidden): return self.V._linear(self.lm.lm_head, hidden)[0].astype(mx.float32)
-    def write(self, ids, seen, state, length, limit=512, stop=(), block=6, sure=.65, seed=None, **how):
+    def write(self, ids, seen, state, length, limit=512, stop=(), block=8, sure=.65, seed=None, past=None, **how):
         """Yields tokens. ids: the last 1 to 8 tokens of the text, not read yet; state, seen: what read() made of the `length` tokens before them.
-        At the end the state holds self.length tokens: everything but the last token yielded. block: at most so many tokens a pass; 1: the draft stays out."""
+        At the end the state holds self.length tokens: everything but the last token yielded. block: at most so many tokens a pass; 1: no proposals.
+        past: all tokens before ids; what the text has already said once is proposed again for nothing."""
         core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); rng = np.random.default_rng(seed); self.passes, self.took, self.draft_ms, self.trail = 0, [], 0.0, []; keep = 0
-        dc = self.draft.make_cache() if self.draft and block > 1 and seen is not None else None; turn = Turns(bool(dc))
+        echo = Echo([*past, *ids]) if past is not None and block > 1 else None; dc = self.draft.make_cache() if self.draft and block > 1 and seen is not None else None; turn = Turns(bool(dc))
         if dc:
             for c in dc: c.offset = length - seen.shape[1]
             seen = [seen]
@@ -225,9 +226,10 @@ class Engine:
             if self.draft: self.trail.append(core.taps(keep))
             if dc: seen += self.trail
             yield b
+            if echo: echo.add([b])
             while b not in stop and done < limit:
-                t = time.perf_counter(); prop = []; n = min(block, limit - done)
-                if turn.draft and n > 1:
+                t = time.perf_counter(); prop = echo.say(min(block, limit - done) - 1) if echo else []; heard = bool(prop); n = min(block, 6, limit - done)
+                if turn.draft and n > 1 and not heard:
                     c = Sure(); p = self.draft.draft_block(b, mx.concatenate(seen, axis=1)[:, -(self.draft.config.sliding_window - 1):] if len(seen) > 1 else seen[0], dc, n, c); q = mx.stack(c.p); mx.eval(p, q); seen = []
                     prop = np.array(p)[0, :int((np.cumprod(np.array(q)) >= sure).sum())].tolist(); self.draft_ms += 1000 * (time.perf_counter() - t)
                 z = core.step([b, *prop], keep); new = []
@@ -237,8 +239,28 @@ class Engine:
                 keep = len(new); self.passes += 1; self.took.append((len(prop) + 1, keep)); done += keep
                 if self.draft: self.trail.append(core.taps(keep))
                 if dc: seen.append(self.trail[-1])
-                turn.passed(time.perf_counter() - t, keep); yield from new
+                if echo: echo.add(new, len(prop) if heard else 0)
+                if not heard: turn.passed(time.perf_counter() - t, keep)
+                yield from new
         finally: self.length = core.end(state, keep)
+
+class Echo:
+    """A draft without a network: when the last tokens have stood in the text before, what followed them then is proposed again. Costs nothing and suits edits, quotes and code."""
+    def __init__(self, ids): self.ids, self.at, self.need, self.size, self.said, self.right = [], {}, 3, 3, 0, 0; self.add(ids)
+    def add(self, new, said=0):
+        if said:   # how the last proposal went: sure of itself, it says more; wrong, it waits for a longer match
+            ok = len(new) - 1; self.said += said; self.right += ok
+            if ok == said: self.need, self.size = 3, min(7, self.size + 2)
+            elif not ok: self.need, self.size = min(24, self.need * 2), 3
+            else: self.size = max(3, ok)
+        for t in new:
+            if len(self.ids) >= 3: self.at[tuple(self.ids[-3:])] = len(self.ids)   # known only once something follows
+            self.ids.append(t)
+    def say(self, n):
+        x = self.ids; p = self.at.get(tuple(x[-3:])); m = 3
+        if n < 1 or not p: return []
+        while m < self.need and m < p and x[p - 1 - m] == x[-1 - m]: m += 1
+        return x[p:p + min(n, self.size)] if m >= self.need else []
 
 class Turns:
     """Does the draft pay? Both ways are timed on the text at hand; the quicker one writes on, the other gets another chance later and later."""
