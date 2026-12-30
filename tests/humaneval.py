@@ -11,7 +11,7 @@ def judge(p, text):
         except subprocess.TimeoutExpired: return False
 if __name__ == "__main__":
     out, rules = sys.argv[1], [float(x) for x in sys.argv[2].split(",")]; tasks = [json.loads(x) for x in gzip.open(os.path.expanduser("~/.cache/dream-engine/humaneval/HumanEval.jsonl.gz"), "rt")]; a, b = (int(sys.argv[3]), int(sys.argv[4])) if len(sys.argv) > 4 else (0, len(tasks))
-    done = {(r["task"], r["rule"]): r for r in map(json.loads, open(out))} if os.path.exists(out) else {}; e = dream.Engine(gb=4.0); tok = AutoTokenizer.from_pretrained(e.model_path); stop = {tok.convert_tokens_to_ids("<|im_end|>"), tok.convert_tokens_to_ids("<|endoftext|>")}
+    done = {(r["task"], r["rule"]): r for r in map(json.loads, open(out))} if os.path.exists(out) else {}; e = dream.Engine(gb=float(os.environ.get("GB", 4))); tok = AutoTokenizer.from_pretrained(e.model_path); stop = {tok.convert_tokens_to_ids("<|im_end|>"), tok.convert_tokens_to_ids("<|endoftext|>")}
     from talk import copied
     for p in tasks[a:b]:
         todo = [r for r in rules if (p["task_id"], r) not in done]

@@ -8,7 +8,7 @@ tasks = [json.loads(l) for l in open(f"{B}/{'gsm8k_test' if bench == 'gsm8k' els
 number = lambda t: (re.findall(r"-?\d[\d,]*(?:\.\d+)?", t.split("####")[-1]) or [""])[0].replace(",", "")
 same = lambda a, b: a == b or (a and b and abs(float(a) - float(b)) < 1e-6)
 if len(done) < len(tasks):
-    e = dream.Engine(gb=4.0); e.home = dream.Engine.QUICK if way == "quick" else 0; tok = AutoTokenizer.from_pretrained(e.model_path); stop = {tok.convert_tokens_to_ids("<|im_end|>"), tok.convert_tokens_to_ids("<|endoftext|>")}
+    e = dream.Engine(gb=float(os.environ.get("GB", 4))); e.home = dream.Engine.QUICK if way == "quick" else 0; tok = AutoTokenizer.from_pretrained(e.model_path); stop = {tok.convert_tokens_to_ids("<|im_end|>"), tok.convert_tokens_to_ids("<|endoftext|>")}
     for n, t in enumerate(tasks):
         if n in done: continue
         text = t["question"] + "\n\nReason step by step. End with a line `#### NUMBER` that holds only the final number." if bench == "gsm8k" else t["prompt"]

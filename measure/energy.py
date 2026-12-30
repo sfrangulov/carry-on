@@ -2,7 +2,7 @@
 import os, sys; sys.path[:0] = [os.path.join(__file__.rsplit("/", 2)[0], "versus"), __file__.rsplit("/", 2)[0]]
 import time, dream; from tasks import TASKS; from power import Power; from talk import copied
 from transformers import AutoTokenizer
-e = dream.Engine(gb=4.0); e.home = 0; tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": TASKS[sys.argv[1]]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False); N = int(sys.argv[2]); st = e.fresh(); e.read(ids[:-4], st); tail = e.tail
+e = dream.Engine(gb=float(os.environ.get("GB", 4))); e.home = 0; tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": TASKS[sys.argv[1]]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False); N = int(sys.argv[2]); st = e.fresh(); e.read(ids[:-4], st); tail = e.tail
 def go(n, block=8, pace=0): e.tail = tail; t = []; out = [t.append(time.time()) or x for x in e.write(ids[-4:], copied(st), len(ids) - 4, n, (), ids[:-4], block, pace)]; return out, (n - 1) / (t[-1] - t[0])
 go(30); res, texts = {}, set()
 for turn in (sys.argv[3:], sys.argv[3:][::-1]):

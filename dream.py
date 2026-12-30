@@ -250,9 +250,7 @@ class Maths(Qwen4ExpBatchInvariantForward):
 LIBC = ctypes.CDLL(None)
 def sysctl(name): v, n = ctypes.c_int(0), ctypes.c_size_t(4); LIBC.sysctlbyname(name.encode(), ctypes.byref(v), ctypes.byref(n), None, 0); return v.value
 def pressure(): return sysctl("kern.memorystatus_vm_pressure_level")   # what macOS says itself, 1: calm, 2: short, 4: critical
-def free():
-    """Gigabytes nobody uses at all. kern.memorystatus_level will not do: it also counts what others lose to the compressor, so the more one takes the more it promises."""
-    v, n = (ctypes.c_uint32 * 64)(), ctypes.c_uint32(38); LIBC.host_statistics64(LIBC.mach_host_self(), 4, v, ctypes.byref(n)); return v[0] * os.sysconf("SC_PAGE_SIZE") / 1e9
+clock = time.monotonic
 
 class Norm(language.Qwen4ExpRMSNorm):
     """The norm of the four streams, 2,048 numbers each: the model's formula in one kernel of our own, 1.4 ms down to 0.3 for 512 tokens."""
@@ -292,11 +290,14 @@ class Engine:
         if self.core: self.core.rest()
         self.pool.let_go(); self.pool.take(max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.pool.fill()
         if self.core: self.core.pool(self.pool)
-    def fit(self):
-        """While macOS is short of memory: 3 GB, in a critical moment 2. Back to the full size when all is calm and the memory is really free."""
+    short, seen, shrunk, back, wait = None, -9e9, -9e9, -9e9, 60   # since when memory is short; the last look; when the pool last gave way and came back; how long it then stays small
+    def fit(self, between=False):
+        """macOS calls memory short for some seconds whenever somebody takes much of it, then it has put idle programs aside and is calm again (measure/pressure.py). So the pool gives way only to a shortage that lasts:
+        a quarter of it after 12 seconds, two fifths after 4 in a critical moment, again if that was not enough, down to 2 GB. Between two answers, after a minute of calm, it takes its full size again; if that brings the shortage back, the next wait is twice as long."""
         if not self.polite: return
-        have, p = self.pool.n * EXPERT / 1e9, pressure(); want = min(self.gb, 3 if p == 2 else 2 if p > 2 else self.gb)
-        if want < have - .1 or want > have + .1 and free() > want - have + 1: self.resize(want)
+        have, p, now = self.pool.n * EXPERT / 1e9, pressure(), clock(); self.short = None if p < 2 else self.short if self.short is not None and now - self.seen < 5 else now; self.seen = now
+        if p > 1 and have > 2.1 and now - self.short >= (4 if p > 2 else 12): self.wait = min(3600, self.wait * 2) if now - self.back < 300 else 60; self.shrunk = self.short = now; self.resize(max(2, have * (.6 if p > 2 else .75)))
+        elif p < 2 and between and have < self.gb - .1 and now - self.shrunk > self.wait: self.back = now; self.resize(self.gb)
     def fresh(self): return [ArraysCache(size=4 if "ple" in l else 2) if l.is_linear else QSAKVCache() for l in self.layers]
     def read(self, ids, state, tick=None):
         """The text goes through the model; returns the last hidden row."""
