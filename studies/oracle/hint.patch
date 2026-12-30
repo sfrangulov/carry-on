@@ -1,0 +1,79 @@
+diff --git a/core.py b/core.py
+index 5122ecb..abe2836 100644
+--- a/core.py
++++ b/core.py
+@@ -17,11 +17,11 @@ def plain(w, s, b):
+ def half(a): return np.array(a.astype(mx.float16).view(mx.uint16))
+ 
+ class Core:
+-    STAT = ("asked", "missed", "waits", "ahead", "wait_ms", "encode_ms", "run_ms", "gpu_ms", "gave_way", "head_ms", "invited")
++    STAT = ("asked", "missed", "waits", "ahead", "wait_ms", "encode_ms", "run_ms", "gpu_ms", "gave_way", "head_ms", "invited", "hinted", "unhinted")
+     def __init__(self, engine):
+         self.e, self.l = engine, build(); pool = engine.pool; self.c = C.c_void_p(self.l.core_new(open(f"{HERE}/core/core.metal").read().encode(), f"{os.path.dirname(mx.__file__)}/lib/mlx.metallib".encode())); self.check()
+         block = np.array(engine.dense, copy=False); off = (C.c_size_t * len(engine.offsets))(*engine.offsets); self.l.core_memory(self.c, "\n".join(engine.names).encode(), ptr(block), C.c_size_t(block.nbytes), off)
+-        self.stat = np.zeros(11, np.float64); self.pool(pool, 6)
++        self.stat = np.zeros(13, np.float64); self.pool(pool, 6)
+         p = self.table = engine.layers[1].ple.ple_embedding; t = p.ngram_embedding; self.keys = [np.array(x, np.int64) for x in (p.layer_multipliers, p.ngram_heads_vocab_sizes, p.ngram_heads_offsets)]; assert t._interleaved.shape[1] == 72
+         self.l.core_tables(self.c, ptr(t._interleaved), *(ptr(m) for m in engine.embed._m), *(ptr(k) for k in self.keys), C.c_int64(p.eos_token_id))
+         self.head = getattr(engine, "head", None)
+@@ -56,6 +56,9 @@ class Core:
+         if self.length + n > self.cap: self.l.core_grow(self.c, self.length + n + 4096); self.cap = self.l.core_room(self.c)
+         if self.l.core_step(self.c, (C.c_int * n)(*ids), n, keep): self.check()
+         self.last = list(ids); self.keep = n; return self.view("logits", (n, self.V))
++    def hint(self, v):
++        """Experts (layer * 256 + number) that the next pass may want, the surest first: the SSD brings them while the GPU counts."""
++        v = np.ascontiguousarray(v, np.int32); self.l.core_hint(self.c, ptr(v), len(v))
+     def embed(self, ids): return plain(*(m[ids] for m in self.e.embed._m))
+     def past_of_head(self, streams, follow):
+         """The look-ahead head sees the end of what was read: the streams after the last layer and, for each token, the one that follows."""
+diff --git a/core/core.mm b/core/core.mm
+index e008a24..1edb417 100644
+--- a/core/core.mm
++++ b/core/core.mm
+@@ -38,7 +38,7 @@
+   Mat pkey, pval; Arg pconv, pnk, pnq, pnc; 
+   // pool
+   int nslots; int32_t *where, *owner; int64_t *stamp, *clock; int fds[LAYERS]; std::atomic<int>* pending = nullptr; size_t bytes[9], expert = 0; double* stat;
+-  struct Job { int layer, e, slot; int64_t when; }; std::deque<Job> jobs; std::mutex mu; std::condition_variable cv; std::vector<std::thread> threads; bool stop = false; std::atomic<int> bad{0};
++  struct Job { int layer, e, slot; int64_t when; bool hint = false; }; std::deque<Job> jobs; std::mutex mu; std::condition_variable cv; std::vector<std::thread> threads; bool stop = false; std::atomic<int> bad{0};
+   std::vector<std::pair<float, int>> order; float* use_;
+ 
+   id<MTLComputePipelineState> pipe(const str& name, id<MTLLibrary> lib, const str& fn, MTLFunctionConstantValues* c = nil) {
+@@ -203,6 +203,21 @@ void worker() {
+       for (int e : miss) { if (guest && worth(l * EXPERTS + e) <= invite * order[n].first) continue; int s = order[n++].second; if (owner[s] >= 0) where[owner[s]] = -1; owner[s] = l * EXPERTS + e; where[owner[s]] = s; stamp[s] = *clock; pending[s] = 1; Job j = {l, e, s, guest ? INT64_MAX : int64_t(serial * 64 + l)}; auto p = jobs.end(); while (p != jobs.begin() && (p - 1)->when > j.when) p--; jobs.insert(p, j); } }
+     if (n) cv.notify_all(); stat[guest ? 10 : 1] += n;
+   }
++  // Somebody has a guess about the next pass: experts (layer * 256 + number), the surest first. The SSD brings them while the GPU counts; a wrong one costs time only.
++  // Those that are here already must not leave before their layer has had its turn.
++  void hint(const int* v, int n) {
++    order.clear(); int64_t safe = *clock - 4; int gone = 0; for (int s = 0; s < nslots; s++) if (!pending[s].load(std::memory_order_relaxed) && stamp[s] < safe) { int e = owner[s]; order.push_back({e < 0 ? -1.f : worth(e), s}); }
++    std::vector<int> miss; for (int i = 0; i < n; i++) { int s = where[v[i]]; if (s >= 0) stamp[s] = std::max(stamp[s], *clock + v[i] / EXPERTS); else miss.push_back(v[i]); }
++    std::sort(order.begin(), order.end()); size_t k = 0; { std::lock_guard<std::mutex> g(mu);
++      for (int e : miss) { if (where[e] >= 0) continue; while (k < order.size() && stamp[order[k].second] >= safe) k++; if (k == order.size()) break; int s = order[k++].second, l = e / EXPERTS; if (owner[s] >= 0) where[owner[s]] = -1; owner[s] = e; where[e] = s; stamp[s] = *clock + l; pending[s] = 1; gone++;
++        Job j = {l, e % EXPERTS, s, int64_t((serial + 1) * 64 + l), true}; auto p = jobs.end(); while (p != jobs.begin() && (p - 1)->when > j.when) p--; jobs.insert(p, j); } }
++    if (gone) cv.notify_all(); stat[11] += gone;
++  }
++  // The router of layer l has spoken: guesses for it that were wrong and have not left yet stay on the SSD.
++  void unhint(int l, const std::vector<int>& u) {
++    std::lock_guard<std::mutex> g(mu); for (auto p = jobs.begin(); p != jobs.end();) { if (p->hint && p->layer <= l && !(p->layer == l && std::binary_search(u.begin(), u.end(), p->e))) { where[owner[p->slot]] = -1; owner[p->slot] = -1; stamp[p->slot] = 0; pending[p->slot] = 0; p = jobs.erase(p); stat[12]++; } else ++p; }
++  }
++  bool hinted = false;
+   template <class F> bool until(F f) { double t = 0; for (int n = 0; !f(); n++) { if (n > 200) { __asm__ volatile("wfe"); if (n % 4096 == 0) { if (!t) t = now_ms(); else if (now_ms() - t > 30000 || bad) return false; } } } return true; }
+   void uniq(std::vector<int>& v) { std::sort(v.begin(), v.end()); v.erase(std::unique(v.begin(), v.end()), v.end()); if (!v.empty() && v[0] < 0) v.erase(v.begin()); }   // without the empty chairs
+   // which experts the router wants and with what weights; the missing ones are ordered. True: all are here
+@@ -223,7 +238,7 @@ void choose(int l, int t, const volatile float* z, int* out, float* sh, bool rea
+   }
+   bool order_all(int l, const volatile float* z, int T) {
+     std::vector<int> u, miss; wanted.resize(T * 8); guests.clear(); for (int t = 0; t < T; t++) choose(l, t, z + t * EXPERTS, &wanted[t * 8], (float*)share.p() + l * 64 + t * 8, true);
+-    u = wanted; uniq(u); ++*clock; stat[0] += u.size(); for (int e : u) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); }
++    u = wanted; uniq(u); ++*clock; if (hinted) unhint(l, u); stat[0] += u.size(); for (int e : u) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); }
+     if (!miss.empty()) bring(l, miss); if (!guests.empty() && invite > 0) { uniq(guests); std::vector<int> g; for (int e : guests) if (where[l * EXPERTS + e] < 0) g.push_back(e); if (!g.empty()) bring(l, g, true); } return here(l);
+   }
+   bool here(int l) { for (int e : wanted) if (e >= 0 && pending[where[l * EXPERTS + e]].load(std::memory_order_acquire) > 0) return false; return true; }
+@@ -365,5 +380,6 @@ int core_ready(Core* c) {
+ size_t core_room(Core* c) { return c->cap; }
+ int core_grow(Core* c, int room) { @autoreleasepool { c->grow(room); return 0; } }
+ int core_flush(Core* c, int keep) { return c->flush(keep); }
++void core_hint(Core* c, const int* v, int n) { c->hinted = true; c->hint(v, n); }
+ int core_step(Core* c, const int* ids, int T, int keep) { return c->step(ids, T, keep); }
+ }
