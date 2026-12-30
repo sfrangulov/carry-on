@@ -69,7 +69,7 @@ A talk that grows by about 5,500 tokens a turn (`tests/long_test.py 11 5500`):
 | 39,300 | 309 | 17.0 | 8.0 GB |
 | 61,000 | 211 | 13.3 | 8.9 GB |
 
-Answers of 160 tokens at 44,000 to 50,000 tokens came at 20 to 22 tok/s. Longer talks were not tried. Only what is new in a turn is read; bookmarks at the borders of messages share the attention's memory, 65 MB each, and a growing talk goes to the disk only when it has doubled.
+Answers of 160 tokens at 44,000 to 50,000 tokens came at 20 to 22 tok/s. Longer talks were not tried. Only what is new in a turn is read; bookmarks at the borders of messages share the attention's memory, 65 MB each. A growing talk goes to the disk only when it has doubled.
 
 ## How it works
 

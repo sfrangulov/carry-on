@@ -1,17 +1,9 @@
-== 2026-12-30 21:10, Now drawing from 'AC Power'
-   disturbed: ours 4 GB   ru: 34.8 tok/s over 200, first token 0.9 s | Footprint: 5611 MB | 26.7 W (GPU 10.1, CPU 9.7, memory 3.7) = 0.77 J a token ! 
-ours 4 GB |   ru: 36.8 tok/s over 200, first token 0.8 s | Footprint: 5610 MB | 20.3 W (GPU 10.8, CPU 2.8, memory 3.6) = 0.55 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
-   disturbed: llama.cpp 4 GB   ru: 9.4 tok/s over 200 | Footprint: 4368 MB, with file pages 6.0 GB | 33.1 W (GPU 2.6, CPU 25.9, memory 2.3) = 3.50 J a
-   disturbed: llama.cpp 4 GB   ru: 8.5 tok/s over 200 | Footprint: 4366 MB, with file pages 6.0 GB | 7.2 W (GPU 2.3, CPU 2.4, memory 1.3) = 0.85 J a t
-llama.cpp 4 GB |   ru: 9.6 tok/s over 200 | Footprint: 4365 MB, with file pages 6.1 GB | 6.0 W (GPU 2.6, CPU 1.1, memory 1.3) = 0.62 J a token | 'Небо днём голубое из-за так называемого рэлеевского рассеяния. Солнечный свет вы'
-   disturbed: moe_offload 4 GB ru: first token 3.7 s, then 6.1 tok/s over 201 tokens | peak MLX 7.0 GB, Footprint: 7096 MB | 26.5 W (GPU 1.1, CPU 21.6
-moe_offload 4 GB | ru: first token 3.3 s, then 7.4 tok/s over 201 tokens | peak MLX 7.0 GB, Footprint: 7094 MB | 9.6 W (GPU 1.5, CPU 5.2, memory 1.2) = 1.29 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попадают в слои воздуха, они сталкив'
-ours 6 GB |   ru: 38.7 tok/s over 200, first token 0.6 s | Footprint: 7521 MB | 31.4 W (GPU 10.0, CPU 14.2, memory 3.9) = 0.81 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
-ours 4 GB |   code: 29.5 tok/s over 200, first token 0.9 s | Footprint: 5609 MB | 20.0 W (GPU 9.4, CPU 4.5, memory 3.2) = 0.68 J a token | '```python
+== 2026-12-30 21:38, Now drawing from 'AC Power'
+   disturbed: ours 4 GB   ru: 34.8 tok/s over 200, first token 0.9 s | Footprint: 5612 MB | 22.0 W (GPU 10.0, CPU 5.3, memory 3.6) = 0.63 J a token ! 
+ours 4 GB |   ru: 36.5 tok/s over 200, first token 0.8 s | Footprint: 5610 MB | 18.9 W (GPU 9.9, CPU 2.5, memory 3.4) = 0.52 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
+llama.cpp 4 GB |   ru: 10.2 tok/s over 200 | Footprint: 4369 MB, with file pages 6.6 GB | 6.4 W (GPU 2.8, CPU 1.1, memory 1.3) = 0.62 J a token | 'Небо днём голубое из-за так называемого рэлеевского рассеяния. Солнечный свет вы'
+moe_offload 4 GB | ru: first token 3.2 s, then 7.5 tok/s over 201 tokens | peak MLX 7.0 GB, Footprint: 7097 MB | 9.7 W (GPU 1.5, CPU 5.2, memory 1.2) = 1.29 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попадают в слои воздуха, они сталкив'
+ours 6 GB |   ru: 41.4 tok/s over 200, first token 0.6 s | Footprint: 7518 MB | 20.0 W (GPU 10.3, CPU 2.9, memory 3.7) = 0.48 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
+ours 4 GB |   code: 28.5 tok/s over 200, first token 1.0 s | Footprint: 5610 MB | 17.8 W (GPU 9.1, CPU 2.9, memory 3.1) = 0.63 J a token | '```python
 from datetime import datetime, timedelta
 from typing import List, Set,'
-   disturbed: llama.cpp 4 GB   code: 8.3 tok/s over 200 | Footprint: 4370 MB, with file pages 6.0 GB | 28.2 W (GPU 2.2, CPU 21.9, memory 2.0) = 3.41 J
-from datetime import datetime, timedelta
-from typing import Optional
-
-'
