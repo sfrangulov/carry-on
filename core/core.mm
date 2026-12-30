@@ -28,8 +28,6 @@ struct Layer {
   bool lin;
 };
 static double now_ms() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
-static inline float f32(u16 x) { uint32_t u = uint32_t(x) << 16; float f; memcpy(&f, &u, 4); return f; }
-static inline u16 bf16(float f) { uint32_t u; memcpy(&u, &f, 4); return u16((u + 0x7fff + ((u >> 16) & 1)) >> 16); }
 
 struct Core {
   id<MTLDevice> dev; id<MTLCommandQueue> queue; id<MTLLibrary> own, mlx; std::unordered_map<str, id<MTLComputePipelineState>> pipes; std::unordered_map<str, Arg> weights; str error;
@@ -188,7 +186,7 @@ struct Core {
       }
       [cb waitUntilCompleted]; double t2 = now_ms(); stat[6] += t2 - t1; stat[7] += (cb.GPUEndTime - cb.GPUStartTime) * 1e3; if (cb.error || *(uint32_t*)lost.p()) { error = cb.error ? cb.error.localizedDescription.UTF8String : "the GPU gave up waiting"; return 1; }
       if (prof) { NSData* q = [marks resolveCounterRange:NSMakeRange(0, stages.size() * 2)]; auto* s = (const MTLCounterResultTimestamp*)q.bytes; for (size_t i = 0; i < stages.size(); i++) spent[stages[i]] += (s[2 * i + 1].timestamp - s[2 * i].timestamp) / 1e6; }
-      { const u16* z = (u16*)logits.p(); for (int t = 0; t < T; t++) for (int k = 0; k < 64; k++) if (!std::isfinite(f32(z[size_t(t) * 248320 + k * 3880]))) { error = "NaN in the output"; return 1; } }
+      { const __fp16* z = (__fp16*)logits.p(); for (int t = 0; t < T; t++) for (int k = 0; k < 64; k++) if (!std::isfinite(float(z[size_t(t) * 248320 + k * 3880]))) { error = "NaN in the output"; return 1; } }
       return 0;
     }
   }

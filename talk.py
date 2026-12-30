@@ -7,7 +7,7 @@ from mlx_vlm.models.cache import ArraysCache
 from transformers import AutoTokenizer
 import dream
 
-STATES = os.path.expanduser("~/.cache/dream-engine/states")
+STATES = os.path.expanduser("~/.cache/dream-engine/states-half")
 
 class Saved:
     """The model's state after a text, so that the text need not be read again."""

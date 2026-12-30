@@ -11,13 +11,13 @@ Reading uses mlx-vlm's layers; the pool, the ride, the loop and the Metal core t
 import concurrent.futures as cf, fcntl, glob, json, mmap, os, struct, sys, time
 import mlx.core as mx, mlx.nn as nn, numpy as np
 from mlx_vlm.models.cache import ArraysCache
-from mlx_vlm.models.qwen4_exp import ple_storage
+from mlx_vlm.models.qwen4_exp import language, ple_storage
 from mlx_vlm.models.qwen4_exp.language import LanguageModel, QSAKVCache, Qwen4ExpBatchInvariantForward
 from mlx_vlm.models.qwen4_moe.config import TextConfig
 from mlx_vlm.models.switch_layers import QuantizedSwitchLinear, SwitchGLU
 
-HOME = os.path.expanduser("~/.cache/dream-engine/qwen4-35b-a3b-4bit")
-EXPERTS, LAYERS, STEP, BLOCK, SMALL = 256, 40, 2048, 8, 256
+HOME = os.path.expanduser("~/.cache/dream-engine/qwen4-35b-a3b-4bit-half")   # scales and biases in float16: an M2 has no bfloat16 in hardware
+EXPERTS, LAYERS, STEP, BLOCK, SMALL = 256, 40, 512, 8, 256
 # one expert on the disk: three matrices, each with its scales and biases, one after another, whole pages
 PARTS = [(p, k) for p in ("gate_proj", "up_proj", "down_proj") for k in ("weight", "scales", "biases")]
 SHAPE = {"gate_proj": (512, 2048), "up_proj": (512, 2048), "down_proj": (2048, 512)}
@@ -27,6 +27,7 @@ BYTES = [a * b * (4 if k == "weight" else 2) for (a, b), (_, k) in zip(DIMS, PAR
 THIRD = sum(BYTES[:3]); EXPERT = sum(BYTES); assert THIRD * 3 == EXPERT and THIRD % 16384 == 0
 
 # ---------------------------------------------------------------- files
+def halves(raw): return (np.frombuffer(raw, np.uint16).astype(np.uint32) << 16).view(np.float32).astype(np.float16).tobytes()   # exact for all experts of this model
 def pack(model, out):
     os.makedirs(f"{out}/experts", exist_ok=True); T = {}
     for f in sorted(glob.glob(f"{model}/model-*.safetensors")):
@@ -40,13 +41,13 @@ def pack(model, out):
             m.append(np.memmap(f, np.uint8, "r", at, (EXPERTS, b)))
         with open(f"{out}/experts/{i:02d}.part", "wb") as o:
             for e in range(EXPERTS):
-                for x in m: o.write(x[e])
+                for x, (_, k) in zip(m, PARTS): o.write(x[e] if k == "weight" else halves(x[e]))
         os.rename(f"{out}/experts/{i:02d}.part", f"{out}/experts/{i:02d}.bin")
     with cf.ThreadPoolExecutor(4) as ex: list(ex.map(experts, range(LAYERS)))
     rest = {}
     for f in sorted({v[0] for v in T.values()}):
         for k, v in mx.load(f).items():
-            if k.startswith("language_model.") and "switch_mlp" not in k and "ngram_embedding" not in k: rest[k.removeprefix("language_model.")] = v
+            if k.startswith("language_model.") and "switch_mlp" not in k and "ngram_embedding" not in k: rest[k.removeprefix("language_model.")] = v.astype(mx.float16) if v.dtype == mx.bfloat16 else v
     embed = {k.rsplit(".", 1)[1]: rest.pop(k) for k in list(rest) if k.startswith("model.embed_tokens.")}
     mx.save_safetensors(f"{out}/dense.safetensors", rest); mx.save_safetensors(f"{out}/embed.safetensors", embed)
     if not os.path.exists(f"{out}/table.json"): ple_storage.materialize_interleaved_ple_store(model, f"{out}/table.json", data_file="table.rows")
@@ -56,20 +57,28 @@ class Table(ple_storage.QuantizedMMapNGramEmbedding):
     """The n-gram table (11.5 GB) stays on the SSD; the rows of a whole text are fetched at once by many threads."""
     threads = cf.ThreadPoolExecutor(32)
     def __init__(self, path, **kw): super().__init__(path, **kw); self._interleaved._mmap.madvise(mmap.MADV_RANDOM)
+    def __call__(self, ids): return super().__call__(ids).astype(mx.float16)
     def _read_rows(self, ids):
         ids = np.asarray(ids, np.int64); parts = np.array_split(ids, min(256, max(1, len(ids) // 16))) if len(ids) > 64 else np.array_split(ids, min(16, len(ids)))
         raw = np.concatenate(list(self.threads.map(lambda p: self._interleaved[p], parts))); w = self._packed_bytes
         return raw[:, :w].copy().view(np.uint32), raw[:, w:w + 4].copy().view(np.uint16), raw[:, w + 4:w + 8].copy().view(np.uint16)
 ple_storage.QuantizedMMapNGramEmbedding = Table
 
+def attention(q, k, v, *blocks, scale, block_size, causal, mask_factory, sparse=language.dispatch_qsa_attention, **how):
+    """Up to 8,192 tokens the usual attention with the chosen blocks as a mask is quicker than the sparse one; up to 2,048 all blocks are chosen."""
+    n = k.shape[-2]
+    if not causal or n > 8192: return sparse(q, k, v, *blocks, scale=scale, block_size=block_size, causal=causal, mask_factory=mask_factory, **how)
+    return mx.fast.scaled_dot_product_attention(q, k, v, scale=scale, mask="causal" if n <= 512 * block_size else mask_factory())
+language.dispatch_qsa_attention = attention
+
 class Rows(nn.Module):
     """Token embeddings by rows from the disk: 0.29 GB that need not be in memory."""
     def __init__(self, path):
         super().__init__(); n = struct.unpack("<Q", open(path, "rb").read(8))[0]; f = open(path, "rb"); f.seek(8); head = json.loads(f.read(n))
-        self._m = [np.memmap(path, {"U32": np.uint32, "BF16": np.uint16}[head[k]["dtype"]], "r", 8 + n + head[k]["data_offsets"][0], tuple(head[k]["shape"])) for k in ("weight", "scales", "biases")]
+        self._m = [np.memmap(path, {"U32": np.uint32, "F16": np.float16}[head[k]["dtype"]], "r", 8 + n + head[k]["data_offsets"][0], tuple(head[k]["shape"])) for k in ("weight", "scales", "biases")]
     def __call__(self, ids):
         i = np.array(ids); w, s, b = (np.asarray(m[i]) for m in self._m)
-        return mx.dequantize(mx.array(w), mx.array(s).view(mx.bfloat16), mx.array(b).view(mx.bfloat16), group_size=64, bits=4)
+        return mx.dequantize(mx.array(w), mx.array(s), mx.array(b), group_size=64, bits=4)
 
 def one_block(path):
     """All dense weights in one piece of memory: MLX sees arrays, the Metal core sees the same bytes by their offsets."""
@@ -77,7 +86,7 @@ def one_block(path):
         n = struct.unpack("<Q", f.read(8))[0]; head = json.loads(f.read(n)); head.pop("__metadata__", None); size = max(v["data_offsets"][1] for v in head.values())
         block = mx.zeros((size,), mx.uint8); mx.eval(block); m = memoryview(np.array(block, copy=False)).cast("B"); at = 0
         while at < size: at += f.readinto(m[at:at + (1 << 28)])
-    kind = {"U32": mx.uint32, "BF16": mx.bfloat16, "I64": mx.int64}; names, offsets = [], []; w = []
+    kind = {"U32": mx.uint32, "F16": mx.float16, "I64": mx.int64}; names, offsets = [], []; w = []
     for k, v in head.items(): a, b = v["data_offsets"]; w.append((k, block[a:b].view(kind[v["dtype"]]).reshape(v["shape"]))); names.append(k); offsets.append(a)
     return block, names, offsets, w
 
@@ -88,7 +97,7 @@ class Pool:
     def __init__(self, home, slots):
         self.n = slots; assert slots >= self.BELT + 256
         raw = [mx.zeros((slots, *d), mx.uint32 if k == "weight" else mx.uint16) for d, (_, k) in zip(DIMS, PARTS)]; mx.eval(raw)
-        self.mem = [np.array(r, copy=False) for r in raw]; self.arrays = [r if k == "weight" else r.view(mx.bfloat16) for r, (_, k) in zip(raw, PARTS)]; mx.eval(self.arrays); self.raw = raw
+        self.mem = [np.array(r, copy=False) for r in raw]; self.arrays = [r if k == "weight" else r.view(mx.float16) for r, (_, k) in zip(raw, PARTS)]; mx.eval(self.arrays); self.raw = raw
         self.fd = [os.open(f"{home}/experts/{i:02d}.bin", os.O_RDONLY) for i in range(LAYERS)]
         for f in self.fd: fcntl.fcntl(f, fcntl.F_NOCACHE, 1)
         self.bytes = [memoryview(m).cast("B") for m in self.mem]
@@ -166,7 +175,7 @@ class Engine:
         self.cfg = c = TextConfig(**{**{k: v for k, v in ix["text_config"].items() if v is not None and k in TextConfig.__dataclass_fields__}, "ple_storage": {"manifest": f"{home}/table.json"}})
         self.pool = Pool(home, max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.lm = lm = LanguageModel(c)
         for i, l in enumerate(lm.model.layers): l.mlp.switch_mlp = Switch(self.pool, i)
-        lm.model.embed_tokens = self.embed = Rows(f"{home}/embed.safetensors"); lm.set_dtype(mx.bfloat16)
+        lm.model.embed_tokens = self.embed = Rows(f"{home}/embed.safetensors"); lm.set_dtype(mx.float16)
         nn.quantize(lm, group_size=64, bits=4, class_predicate=lambda p, x: isinstance(x, nn.Linear) and ({"group_size": 64, "bits": 8} if p.endswith(("mlp.gate", "shared_expert_gate")) else True))
         self.dense, self.names, self.offsets, w = one_block(f"{home}/dense.safetensors"); lm.load_weights(w); lm.eval(); mx.eval(lm.parameters()); self.layers, self.mixer = lm.model.layers, lm.model.hyper_connection_mixer
         self.V = Maths(); self.core = None; mx.clear_cache()
@@ -237,7 +246,7 @@ class Echo:
         while m < self.need and m < p and x[p - 1 - m] == x[-1 - m]: m += 1
         return x[p:p + min(n, self.size)] if m >= self.need else []
 
-def real(a): return (a.astype(np.uint32) << 16).view(np.float32)
+def real(a): return a.view(np.float16).astype(np.float32)
 def pick(z, rng, temperature=0.0, top_p=1.0, top_k=0, min_p=0.0):
     if not temperature: return int(z.argmax())
     m = z.max(); c = np.flatnonzero(z > m - 20 * temperature)

@@ -6,7 +6,7 @@ using namespace metal;
 #define __METAL_MEMORY_SCOPE_SYSTEM__ 3
 #endif
 constant thread_scope SYS = static_cast<thread_scope>(__METAL_MEMORY_SCOPE_SYSTEM__);
-typedef bfloat bf; typedef bfloat4 bf4;
+typedef half bf; typedef half4 bf4;   // the M2 has no bfloat in hardware; every number of the model fits half
 struct Pass { uint T, L, prev, cap, b0, peek, pad1, pad2; };   // tokens in the block, tokens in the state, tokens kept of the last block, room, first block to pool, a run ahead that must leave no trace
 constant float EPS = 1e-6f;
 inline float sig(float x) { return 1.0f / (1.0f + exp(-x)); }

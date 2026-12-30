@@ -11,7 +11,7 @@ def build():
     return l
 
 def ptr(a): return C.c_void_p(a.ctypes.data)
-def half(a): return np.array(a.astype(mx.bfloat16).view(mx.uint16))
+def half(a): return np.array(a.astype(mx.float16).view(mx.uint16))
 
 class Core:
     STAT = ("asked", "missed", "waits", "ahead", "wait_ms", "encode_ms", "run_ms", "gpu_ms")
@@ -54,7 +54,7 @@ class Core:
         """Give the state back to MLX, so that the next text can be read."""
         keep = self.keep if keep is None else keep; self.past += self.last[:keep]; self.length += keep; self.keep = 0; n, cap = self.length, self.cap
         if self.l.core_flush(self.c, keep): self.check()
-        back = lambda a: mx.array(a).view(mx.bfloat16)[None]
+        back = lambda a: mx.array(a).view(mx.float16)[None]
         for i, c in enumerate(state):
             if i % 4 != 3:
                 c[0] = back(self.view("conv", (3, 8192), i=i)); c[1] = mx.array(self.view("S", (32, 128, 128), np.float32, i))[None]
