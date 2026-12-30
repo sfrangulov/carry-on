@@ -34,9 +34,9 @@ static inline u16 bf16(float f) { uint32_t u; memcpy(&u, &f, 4); return u16((u +
 struct Core {
   id<MTLDevice> dev; id<MTLCommandQueue> queue; id<MTLLibrary> own, mlx; std::unordered_map<str, id<MTLComputePipelineState>> pipes; std::unordered_map<str, Arg> weights; str error;
   Layer layer[LAYERS]; Mat head; Hc mixer; Arg pool[9]; size_t cap = 0; uint32_t L = 0, kept = 0, ring = 3, pring = 9; int par = 0; uint64_t serial = 0;
-  Arg h, n[2], d[2], inj, x, branch, rl, a, a1, sgv, z, bigq, IQ, score, list, atto, hidden, seen, logits, key, val, ngram, gv, phist, tokens, attz;
+  Arg h, n, d, inj, x, branch, rl, a, a1, sgv, z, bigq, IQ, score, list, atto, hidden, logits, key, val, ngram, gv, phist, tokens, attz;
   struct Way { Arg h, x, inj, rl; } real, draft;   // what a layer's result still needs, and its double for the run ahead
-  Arg frouter, fready, lost, orouter, slots, share, fanswer, fpeek, opeek, slots2, share2, args; std::vector<MTLSize> plan[LAYERS]; int planning = -1; bool ahead = true; std::vector<int> eyes;
+  Arg frouter, fready, lost, orouter, slots, share, fanswer, fpeek, opeek, slots2, share2, args; std::vector<MTLSize> plan[LAYERS]; int planning = -1; bool ahead = true;
   Mat pkey, pval; Arg pconv, pnk, pnq, pnc; 
   // pool
   int nslots; int32_t *where, *owner; int64_t *stamp, *clock; int fds[LAYERS]; std::atomic<int>* pending; size_t bytes[9], expert = 0; double* stat;
@@ -77,20 +77,20 @@ struct Core {
     MTLFunctionConstantValues* c = [MTLFunctionConstantValues new]; [c setConstantValue:&add type:MTLDataTypeBool atIndex:0]; [c setConstantValue:&two type:MTLDataTypeBool atIndex:1]; [c setConstantValue:&rk type:MTLDataTypeUInt atIndex:2]; [c setConstantValue:&eight type:MTLDataTypeBool atIndex:3]; [c setConstantValue:&one type:MTLDataTypeBool atIndex:4]; [c setConstantValue:&tt type:MTLDataTypeUInt atIndex:5];
     return pipe(str(fn) + (add ? "a" : "") + (two ? "t" : "") + std::to_string(rk) + (eight ? "e" : "") + (one ? "o" : "") + "_" + std::to_string(tt), own, fn, c);
   }
-  void hc_in(bool add, Arg from, Arg inj, Arg to, std::initializer_list<std::pair<Arg, Arg>> w, int T) {
-    use(p_hc[add][w.size() == 2]); bind({from}); if (add) { bind({branch, inj}, 1); bind({to}, 7); } int i = 3; for (auto& q : w) { bind({q.first, q.second}, i); i += 2; } go(4, T, 1, 256);
+  void hc_in(bool add, Arg from, Arg inj, Arg to, Arg norm, int T) {   // from + branch -> to, normed -> n
+    use(p_hc[add]); bind({from}); if (add) { bind({branch, inj}, 1); bind({to}, 5); } bind({norm, n}, 3); go(4, T, 1, 256);
   }
   id<MTLComputePipelineState> P(const char* fn) { return pipe(fn, own, fn); }
-  id<MTLComputePipelineState> p_hc[2][2], p_mul[2][5], p_few4, p_few8, p_mix, p_one, p_in, p_out, p_pub, p_hold, p_prep, p_scan, p_rout, p_aprep, p_ablk, p_pick, p_att, p_pg, p_pa;
+  id<MTLComputePipelineState> p_hc[2], p_mul[2][5], p_few4, p_few8, p_mix, p_one, p_in, p_out, p_pub, p_hold, p_prep, p_scan, p_rout, p_aprep, p_ablk, p_pick, p_att, p_pg, p_pa;
   void few(const Mat& m, Arg x, Arg y, int T) { use(m.bits == 8 ? p_few8 : p_few4); bind({m.w, m.s, m.b, x, y}); val32(m.N, 5); go(m.N, T, 1, 256); }
   void mix(const Hc& c, Arg dn, Arg normed, Arg out, const Pass& P) { use(p_mix); bind({c.up.w, c.up.s, c.up.b, dn, normed, out}); [enc setBytes:&P length:sizeof P atIndex:6]; go(512, 1, 1, 128); }
   void publish(Arg from, Arg to, Arg flag, uint32_t v, uint32_t n) { use(p_pub); bind({from, to, flag}); val32(v, 3); val32(n, 4); go(1, 1, 1, 256); }
 
-  // attention or recurrent part and router of a layer; before it: hc_in has left the layer's normed state in n[0]
-  void front(int i, const Way& w, const Pass& P, bool tap, uint32_t& eye) {
+  // attention or recurrent part and router of a layer; before it: hc_in has left the layer's normed state in n
+  void front(int i, const Way& w, const Pass& P) {
     Layer& l = layer[i]; int T = P.T, o = 1 - par; auto pass = [&](int at) { [enc setBytes:&P length:sizeof P atIndex:at]; };
-    bar(); mul(l.a.down, n[0], d[0], T); few(l.a.inj, n[0], w.inj, T); if (tap) mul(mixer.down, n[1], d[1], T);
-    bar(); mix(l.a, d[0], n[0], w.x, P); if (tap) mix(mixer, d[1], n[1], seen.at(size_t(eye++) * TM * D * 2), P);
+    bar(); mul(l.a.down, n, d, T); few(l.a.inj, n, w.inj, T);
+    bar(); mix(l.a, d, n, w.x, P);
     bar();
     if (l.lin) {
       Arg hist = l.hist.at(size_t(ring - 3) * H * 2); mul(l.qkv, w.x, hist.at(3 * H * 2), T); mul(l.z, w.x, z, T); mul(l.beta, w.x, l.b2[par], T); mul(l.alpha, w.x, l.a2[par], T);
@@ -104,7 +104,7 @@ struct Core {
       if ((L + T) / 4 > BUDGET) { bar(); use(p_pick); bind({IQ, l.BK, score, list}); pass(4); go(T, 1, 1, 1024); }
       bar(); use(p_att); bind({attz, l.K, l.V, list, bigq, atto}); pass(6); go(16, T, 1, 512); bar(); mul(l.o, atto, branch, T);
     }
-    bar(); hc_in(true, w.h, w.inj, w.h, {{l.m.norm, n[0]}}, T); bar(); mul(l.m.down, n[0], d[0], T); if (!P.peek) few(l.m.inj, n[0], w.inj, T); bar(); mix(l.m, d[0], n[0], w.x, P); bar(); mul(l.gate, w.x, w.rl, T);
+    bar(); hc_in(true, w.h, w.inj, w.h, l.m.norm, T); bar(); mul(l.m.down, n, d, T); if (!P.peek) few(l.m.inj, n, w.inj, T); bar(); mix(l.m, d, n, w.x, P); bar(); mul(l.gate, w.x, w.rl, T);
   }
   void experts(int i, const Way& w, Arg sl, Arg sh, int T) {
     Layer& l = layer[i]; use(p_in); bind({pool[0], pool[1], pool[2], pool[3], pool[4], pool[5], w.x, sl, a}); go(32, 8, T, 128); bar();
@@ -112,24 +112,24 @@ struct Core {
   }
   void wait_for(Arg flag, uint32_t value) { use(p_hold); bind({flag}); val32(value, 1); bind({lost}, 2); go(1, 1, 1, 1); }
   void encode(int T, uint32_t tag) {
-    Pass P = {uint32_t(T), L, kept, uint32_t(cap), L / 4, 0, {}}, Q = P; Q.peek = 1; last = nil; uint32_t eye = 0; bool tap = false; for (auto& p : plan) p.clear(); memset(args.p(), 0, LAYERS * 32 * 12);
+    Pass P = {uint32_t(T), L, kept, uint32_t(cap), L / 4, 0, {}}, Q = P; Q.peek = 1; last = nil; for (auto& p : plan) p.clear(); memset(args.p(), 0, LAYERS * 32 * 12);
     mul(pkey, ngram, key, T); mul(pval, ngram, val, T);
     for (int i = 0; i < LAYERS; i++) {
       Layer& l = layer[i]; if (i) bar();
       if (i == 1) {   // the n-gram table comes in before the attention
-        hc_in(true, h, inj, h, {{l.a.norm, n[0]}}, T); bar(); use(p_pg); bind({h, key, val, pnk, pnq, pnc, gv, phist.at((pring - 9) * H * 2)}); go(4, T, 1, 256); bar();
-        use(p_pa); bind({h, gv, phist.at((pring - 9) * H * 2), pconv}); go(H / 256, T, 1, 256); bar(); hc_in(false, h, inj, h, {{l.a.norm, n[0]}}, T);
-      } else if (tap) hc_in(true, h, inj, h, {{l.a.norm, n[0]}, {mixer.norm, n[1]}}, T); else hc_in(i > 0, h, inj, h, {{l.a.norm, n[0]}}, T);
-      front(i, real, P, tap, eye); tap = false; for (int e : eyes) tap |= e == i;
+        hc_in(true, h, inj, h, l.a.norm, T); bar(); use(p_pg); bind({h, key, val, pnk, pnq, pnc, gv, phist.at((pring - 9) * H * 2)}); go(4, T, 1, 256); bar();
+        use(p_pa); bind({h, gv, phist.at((pring - 9) * H * 2), pconv}); go(H / 256, T, 1, 256); bar(); hc_in(false, h, inj, h, l.a.norm, T);
+      } else hc_in(i > 0, h, inj, h, l.a.norm, T);
+      front(i, real, P);
       use(p_one); bind({l.sg.w, l.sg.s, l.sg.b, l.sup.w, l.sup.s, l.sup.b, x, slots, a1}); go(32, 1, T, 128); few(l.sgate, x, sgv, T);
       bar(); publish(rl, orouter.at(size_t(i) * TM * EXPERTS * 4), frouter, tag + i, T * EXPERTS); bar();
       if (ahead && i && i + 1 < LAYERS) {   // an expert is on its way from the SSD: meanwhile go on without it, only to learn what the next layer will want
-        wait_for(fanswer, tag + i); bar(); planning = i; experts(i, real, slots2.at(size_t(i) * 64 * 4), share2.at(size_t(i) * 64 * 4), T); bar(); hc_in(true, h, inj, draft.h, {{layer[i + 1].a.norm, n[0]}}, T);
-        front(i + 1, draft, Q, false, eye); bar(); publish(draft.rl, opeek.at(size_t(i + 1) * TM * EXPERTS * 4), fpeek, tag + i + 1, T * EXPERTS); planning = -1; bar();
+        wait_for(fanswer, tag + i); bar(); planning = i; experts(i, real, slots2.at(size_t(i) * 64 * 4), share2.at(size_t(i) * 64 * 4), T); bar(); hc_in(true, h, inj, draft.h, layer[i + 1].a.norm, T);
+        front(i + 1, draft, Q); bar(); publish(draft.rl, opeek.at(size_t(i + 1) * TM * EXPERTS * 4), fpeek, tag + i + 1, T * EXPERTS); planning = -1; bar();
       }
       wait_for(fready, tag + i); bar(); experts(i, real, slots.at(size_t(i) * 64 * 4), share.at(size_t(i) * 64 * 4), T);
     }
-    bar(); hc_in(true, h, inj, h, {{mixer.norm, n[0]}}, T); bar(); mul(mixer.down, n[0], d[0], T); bar(); mix(mixer, d[0], n[0], hidden, P); bar(); mul(head, hidden, logits, T);
+    bar(); hc_in(true, h, inj, h, mixer.norm, T); bar(); mul(mixer.down, n, d, T); bar(); mix(mixer, d, n, hidden, P); bar(); mul(head, hidden, logits, T);
   }
 
   // ---- the pool
@@ -229,7 +229,7 @@ void core_pool(Core* c, int slots, void** mem, const size_t* bytes, int32_t* whe
     c->where = where; c->owner = owner; c->stamp = stamp; c->clock = clock; c->use_ = use_; c->stat = stat; memcpy(c->fds, fds, sizeof c->fds); c->pending = new std::atomic<int>[slots](); for (int i = 0; i < threads; i++) c->threads.emplace_back([c] { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0); c->worker(); });
   }
 }
-int core_ready(Core* c, const int* eyes, int neyes) {
+int core_ready(Core* c) {
   @autoreleasepool {
     auto arg = [&](const str& k) { auto i = c->weights.find(k); if (i == c->weights.end()) { c->error += "no weight " + k + "\n"; return Arg{}; } return i->second; };
     auto mat = [&](const str& k, int K, int N, int bits = 4) { return Mat{arg(k + ".weight"), arg(k + ".scales"), arg(k + ".biases"), K, N, bits}; };
@@ -243,10 +243,10 @@ int core_ready(Core* c, const int* eyes, int neyes) {
       } else { str r = p + "self_attn."; l.q = mat(r + "q_proj", D, H); l.k = mat(r + "k_proj", D, 512); l.v = mat(r + "v_proj", D, 512); l.o = mat(r + "o_proj", 4096, D); l.ix = mat(r + "indexer.index_qk_proj", D, 640); l.qn = arg(r + "q_norm.weight"); l.kn = arg(r + "k_norm.weight"); l.iqn = arg(r + "indexer.q_layernorm.weight"); l.ikn = arg(r + "indexer.k_layernorm.weight"); }
     }
     c->mixer = hc("model.hyper_connection_mixer", false); c->head = mat("lm_head", D, 248320); str p = "model.layers.1.ple."; c->pkey = mat(p + "key_proj", D, H); c->pval = mat(p + "value_proj", D, D); c->pconv = arg(p + "conv1d.weight"); c->pnk = arg(p + "norm_key.weight"); c->pnq = arg(p + "norm_query.weight"); c->pnc = arg(p + "norm_conv.weight");
-    size_t R = TM * 2; for (int i = 0; i < 2; i++) { c->n[i] = c->make(R * H); c->d[i] = c->make(R * 256); } c->h = c->make(R * H); c->inj = c->make(R * 4); c->x = c->make(R * D); c->branch = c->make(R * D); c->rl = c->make(R * EXPERTS); c->a = c->make(R * 8 * 512); c->a1 = c->make(R * 512); c->sgv = c->make(R);
-    c->z = c->make(R * 4096); c->bigq = c->make(R * H); c->attz = c->make(R * 4096); c->IQ = c->make(R * 512); c->list = c->make(TM * BUDGET * 4); c->atto = c->make(R * 4096); c->hidden = c->make(R * D); c->seen = c->make(R * D * 5); c->logits = c->make(R * 248320); c->key = c->make(R * H); c->val = c->make(R * D); c->ngram = c->make(R * D); c->gv = c->make(R * H); c->phist = c->make(size_t(RING) * H * 2);
-    c->frouter = c->make(4); c->fready = c->make(4); c->fanswer = c->make(4); c->fpeek = c->make(4); c->opeek = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots2 = c->make(LAYERS * 64 * 4); c->share2 = c->make(LAYERS * 64 * 4); c->args = c->make(LAYERS * 32 * 12); c->real = {c->h, c->x, c->inj, c->rl}; c->draft = {c->make(R * H), c->make(R * D), c->make(R * 4), c->make(R * EXPERTS)}; c->lost = c->make(4); c->orouter = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots = c->make(LAYERS * 64 * 4); c->share = c->make(LAYERS * 64 * 4); c->eyes.assign(eyes, eyes + neyes);
-    for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) c->p_hc[a][b] = c->special("hc_in", a, b, 0, false, false); c->p_few4 = c->special("few_rows", false, false, H, false, false); c->p_few8 = c->special("few_rows", false, false, D, true, false); c->p_one = c->special("exp_in", false, false, 0, false, true); c->p_in = c->special("exp_in", false, false, 0, false, false); c->p_mix = c->P("hc_mix"); c->p_out = c->P("exp_out"); c->p_pub = c->P("publish"); c->p_hold = c->P("hold"); c->p_prep = c->P("rec_prep"); c->p_scan = c->P("rec_scan"); c->p_rout = c->P("rec_out"); c->p_aprep = c->P("att_prep"); c->p_ablk = c->P("att_blocks"); c->p_pick = c->P("att_pick"); c->p_att = c->P("att"); c->p_pg = c->P("ple_gate"); c->p_pa = c->P("ple_add");
+    size_t R = TM * 2; c->n = c->make(R * H); c->d = c->make(R * 256); c->h = c->make(R * H); c->inj = c->make(R * 4); c->x = c->make(R * D); c->branch = c->make(R * D); c->rl = c->make(R * EXPERTS); c->a = c->make(R * 8 * 512); c->a1 = c->make(R * 512); c->sgv = c->make(R);
+    c->z = c->make(R * 4096); c->bigq = c->make(R * H); c->attz = c->make(R * 4096); c->IQ = c->make(R * 512); c->list = c->make(TM * BUDGET * 4); c->atto = c->make(R * 4096); c->hidden = c->make(R * D); c->logits = c->make(R * 248320); c->key = c->make(R * H); c->val = c->make(R * D); c->ngram = c->make(R * D); c->gv = c->make(R * H); c->phist = c->make(size_t(RING) * H * 2);
+    c->frouter = c->make(4); c->fready = c->make(4); c->fanswer = c->make(4); c->fpeek = c->make(4); c->opeek = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots2 = c->make(LAYERS * 64 * 4); c->share2 = c->make(LAYERS * 64 * 4); c->args = c->make(LAYERS * 32 * 12); c->real = {c->h, c->x, c->inj, c->rl}; c->draft = {c->make(R * H), c->make(R * D), c->make(R * 4), c->make(R * EXPERTS)}; c->lost = c->make(4); c->orouter = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots = c->make(LAYERS * 64 * 4); c->share = c->make(LAYERS * 64 * 4);
+    for (int a = 0; a < 2; a++) c->p_hc[a] = c->special("hc_in", a, false, 0, false, false); c->p_few4 = c->special("few_rows", false, false, H, false, false); c->p_few8 = c->special("few_rows", false, false, D, true, false); c->p_one = c->special("exp_in", false, false, 0, false, true); c->p_in = c->special("exp_in", false, false, 0, false, false); c->p_mix = c->P("hc_mix"); c->p_out = c->P("exp_out"); c->p_pub = c->P("publish"); c->p_hold = c->P("hold"); c->p_prep = c->P("rec_prep"); c->p_scan = c->P("rec_scan"); c->p_rout = c->P("rec_out"); c->p_aprep = c->P("att_prep"); c->p_ablk = c->P("att_blocks"); c->p_pick = c->P("att_pick"); c->p_att = c->P("att"); c->p_pg = c->P("ple_gate"); c->p_pa = c->P("ple_add");
     for (auto p : {c->p_pick}) if (p && p.maxTotalThreadsPerThreadgroup < 1024) c->error += "att_pick: fewer than 1024 threads\n"; return c->error.empty() ? 0 : 1;
   }
 }
@@ -256,7 +256,7 @@ const char* core_spent(Core* c) { static str s; s.clear(); std::vector<std::pair
 // the state: where to copy from and to
 void* core_part(Core* c, const char* what, int i) {
   str w(what); Layer& l = c->layer[i < 0 ? 0 : i]; Arg a{}; if (w == "S") a = l.S; else if (w == "conv") a = l.hist.at(size_t(c->ring - 3) * H * 2); else if (w == "K") a = l.K; else if (w == "V") a = l.V; else if (w == "IK") a = l.IK; else if (w == "BK") a = l.BK; else if (w == "ple") a = c->phist.at(size_t(c->pring - 9) * H * 2);
-  else if (w == "logits") a = c->logits; else if (w == "hidden") a = c->hidden; else if (w == "seen") a = c->seen; else if (w == "h") a = c->h; else if (w == "x") a = c->x; else if (w == "branch") a = c->branch; else if (w == "slots") a = c->slots; else if (w == "orouter") a = c->orouter; else if (w == "share") a = c->share; else return nullptr; return a.p();
+  else if (w == "logits") a = c->logits; else if (w == "hidden") a = c->hidden; else if (w == "h") a = c->h; else if (w == "x") a = c->x; else if (w == "branch") a = c->branch; else if (w == "slots") a = c->slots; else if (w == "orouter") a = c->orouter; else if (w == "share") a = c->share; else return nullptr; return a.p();
 }
 void core_begin(Core* c, int length, int room) { @autoreleasepool { c->L = 0; c->grow(room); c->L = length; c->kept = 0; c->ring = 3; c->pring = 9; } }
 size_t core_room(Core* c) { return c->cap; }

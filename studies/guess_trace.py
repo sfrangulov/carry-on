@@ -1,7 +1,7 @@
 """guess_trace.py TASK TOKENS OUT: write a text and save, for every token and layer, the router's scores seen 1, 2, 3 and 4 layers early and the true ones."""
 import sys, numpy as np, dream, core, bench
 from transformers import AutoTokenizer
-task, N, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]; e = dream.Engine(gb=4, draft=None); tok = AutoTokenizer.from_pretrained(e.model_path)
+task, N, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]; e = dream.Engine(gb=4); tok = AutoTokenizer.from_pretrained(e.model_path)
 ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": bench.TASKS[task]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False)
 st = e.fresh(); h, _ = e.read(ids, st); c = core.Core(e); c.guess((8, 8, 8, 8), (0, -1, -2, -2)); c.begin(st, len(ids)); b = int(np.argmax(np.array(e.logits(h))[-1])); R = np.zeros((N, 40, 5, 256), np.float16)
 for k in range(N):

@@ -1,4 +1,5 @@
 """A live check of the server: answer, stream, saved state, tool call, thinking, foreign origin."""
+import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
 import json, time, urllib.request, urllib.error
 U = "http://127.0.0.1:8765/v1/chat/completions"
 def post(body, **h): return urllib.request.urlopen(urllib.request.Request(U, json.dumps(body).encode(), {"Content-Type": "application/json", **h}), timeout=120)

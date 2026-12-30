@@ -1,6 +1,6 @@
 """parts.py: where the time of a pass goes, by part of a layer and size of the block. Everything is in memory."""
 import time, numpy as np, mlx.core as mx, dream
-e = dream.Engine(gb=2.5, draft=None); V = e.V; st = e.fresh(); e.read(np.arange(5000, 5050), st)
+e = dream.Engine(gb=2.5); V = e.V; st = e.fresh(); e.read(np.arange(5000, 5050), st)
 def ms(f, n=24):
     mx.eval([f() for _ in range(2)]); r = []
     for _ in range(5): t = time.perf_counter(); mx.eval([f() for _ in range(n)]); r.append((time.perf_counter() - t) / n * 1000)

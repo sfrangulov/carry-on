@@ -1,9 +1,10 @@
 """Who is nearer to the truth? The same token through the core, through MLX (bfloat16) and through MLX in float32."""
+import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
 import sys, time, numpy as np, mlx.core as mx, dream, core
 from mlx.utils import tree_map
 from transformers import AutoTokenizer
 n, K = (int(sys.argv[1]) if len(sys.argv) > 1 else 200), (int(sys.argv[2]) if len(sys.argv) > 2 else 1)
-t = time.time(); e = dream.Engine(gb=1.4, draft=None); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read() * 20)
+t = time.time(); e = dream.Engine(gb=1.4); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read() * 20)
 st = e.fresh(); e.read(ids[:n], st); c = core.Core(e); c.begin(st, n); f32 = lambda x: x.astype(mx.float32) if isinstance(x, mx.array) and x.dtype == mx.bfloat16 else x
 def copy(s):
     o = e.fresh()

@@ -2,7 +2,7 @@
 import sys, time, numpy as np, mlx.core as mx, dream, bench
 from transformers import AutoTokenizer
 w = float(sys.argv[1]); mx.set_wired_limit(int(w * 1e9)) if w else None
-e = dream.Engine(gb=4, draft=None); tok = AutoTokenizer.from_pretrained(e.model_path); p = e.pool
+e = dream.Engine(gb=4); tok = AutoTokenizer.from_pretrained(e.model_path); p = e.pool
 ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": bench.TASKS["ru"]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False)
 T = dict(gpu=0.0, need=0.0)
 def timed(self, x, i, *a, **k):

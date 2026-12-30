@@ -20,7 +20,7 @@ class Core:
         block = np.array(engine.dense, copy=False); off = (C.c_size_t * len(engine.offsets))(*engine.offsets); self.l.core_memory(self.c, "\n".join(engine.names).encode(), ptr(block), C.c_size_t(block.nbytes), off)
         self.stat = np.zeros(8, np.float64); mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
         self.l.core_pool(self.c, pool.n, mem, size, ptr(pool.where), ptr(pool.owner), ptr(pool.stamp), ptr(pool.clock), ptr(pool.use), (C.c_int * 40)(*pool.fd), ptr(self.stat), 6)
-        self.l.core_ready(self.c, (C.c_int * len(engine.eyes))(*engine.eyes), len(engine.eyes)); self.check(); self.V = engine.cfg.vocab_size
+        self.l.core_ready(self.c); self.check(); self.V = engine.cfg.vocab_size
     def close(self): self.l.core_free(self.c); self.c = None
     def check(self):
         e = self.l.core_error(self.c).decode()
@@ -63,5 +63,4 @@ class Core:
                 k, v = (back(self.view(w, (2, cap, 256), i=i)[:, :n]) for w in "KV"); pos = c.index_position_ids; more = mx.arange(pos.shape[-1], n, dtype=pos.dtype); more = mx.broadcast_to(more, (*pos.shape[:-1], n - pos.shape[-1]))
                 bk = self.view("BK", (cap // 4, 128), i=i)[:n // 4]; b0 = c.index_block_keys; b0 = b0 if b0 is None else back(bk).reshape(*b0.shape[:-2], n // 4, 128); c.state = (k, v, back(self.view("IK", (cap, 128), i=i)[:n]), mx.concatenate([pos, more], axis=-1), b0, c.index_block_ratio)
         mx.eval([c.state for c in state]); return n
-    def taps(self, n): return mx.array(np.concatenate([self.view("seen", (len(self.e.eyes), T8, 2048))[j, :n] for j in range(len(self.e.eyes))], axis=-1)).view(mx.bfloat16)[None]
 from dream import real

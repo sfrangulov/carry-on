@@ -1,7 +1,8 @@
 """Blocks with wrong guesses rolled back must give what one token at a time gives; and the speed of a pass by its size."""
+import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
 import sys, time, numpy as np, mlx.core as mx, dream, core
 from transformers import AutoTokenizer
-n = int(sys.argv[1]) if len(sys.argv) > 1 else 200; e = dream.Engine(gb=3.0, draft=None); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read() * 40); N = int(sys.argv[2]) if len(sys.argv) > 2 else 40; rounds = int(sys.argv[3]) if len(sys.argv) > 3 else 1
+n = int(sys.argv[1]) if len(sys.argv) > 1 else 200; e = dream.Engine(gb=3.0); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read() * 40); N = int(sys.argv[2]) if len(sys.argv) > 2 else 40; rounds = int(sys.argv[3]) if len(sys.argv) > 3 else 1
 st = e.fresh(); e.read(ids[:n], st); c = core.Core(e); c.begin(st, n); one = [core.real(c.step(ids[n + j:n + j + 1])).copy()[0] for j in range(N)]
 p = lambda a: np.exp(a.astype(float) - a.max()) / np.exp(a.astype(float) - a.max()).sum(); kl = lambda P, Q: float((P * np.log((P + 1e-30) / (Q + 1e-30))).sum()); rng = np.random.default_rng(1)
 for T in (1, 2, 3, 4, 6, 8) * rounds:

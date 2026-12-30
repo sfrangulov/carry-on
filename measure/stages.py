@@ -1,7 +1,8 @@
 """stages.py TOKENS...: milliseconds a pass by stage of the core, for blocks of these sizes."""
+import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
 import sys, numpy as np, dream, core
 from transformers import AutoTokenizer
-e = dream.Engine(gb=3, draft=None); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read() * 40); n = 200; st = e.fresh(); e.read(ids[:n], st); c = core.Core(e); all_ = {}
+e = dream.Engine(gb=3); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read() * 40); n = 200; st = e.fresh(); e.read(ids[:n], st); c = core.Core(e); all_ = {}
 Ts = [int(x) for x in sys.argv[1:]] or [1, 4]; N = 12
 for T in Ts:
     c.begin(st, n); c.step(ids[n:n + T]); c.l.core_prof(c.c, 1)

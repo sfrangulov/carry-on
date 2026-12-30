@@ -2,8 +2,9 @@
 
 One pool of memory holds experts; the SSD writes straight into it, the GPU reads straight from it.
 Reading a text: the text stands still and the model rides past it, layer after layer, the next one coming from the SSD meanwhile.
-Writing: the pool keeps the experts asked for last; a small draft model proposes a block and the full model checks it in one pass.
-The layers' maths and the draft are mlx-vlm's; the pool, the ride and the loop are ours.
+Writing: the pool keeps the experts asked for last; what the text has already said once is proposed again and checked in one pass.
+While the SSD brings an expert the GPU runs ahead without it, only to learn which experts to order next (core/core.mm).
+Reading uses mlx-vlm's layers; the pool, the ride, the loop and the Metal core that writes are ours.
 
   dream.py pack MODEL OUT      MLX build of the model -> files laid out for this engine
 """
@@ -14,10 +15,8 @@ from mlx_vlm.models.qwen4_exp import ple_storage
 from mlx_vlm.models.qwen4_exp.language import LanguageModel, QSAKVCache, Qwen4ExpBatchInvariantForward
 from mlx_vlm.models.qwen4_moe.config import TextConfig
 from mlx_vlm.models.switch_layers import QuantizedSwitchLinear, SwitchGLU
-from mlx_vlm.speculative.drafters.dflash2 import dflash2
 
 HOME = os.path.expanduser("~/.cache/dream-engine/qwen4-35b-a3b-4bit")
-DRAFT = os.path.expanduser("~/.cache/huggingface/hub/models--dari-ai--Qwen4-35B-A3B-DFlash2-Agent/snapshots/3c4b6387b3e90fd0bf0cf4b1fbb0a6ae4d26d8f9")
 EXPERTS, LAYERS, STEP, BLOCK, SMALL = 256, 40, 2048, 8, 256
 # one expert on the disk: three matrices, each with its scales and biases, one after another, whole pages
 PARTS = [(p, k) for p in ("gate_proj", "up_proj", "down_proj") for k in ("weight", "scales", "biases")]
@@ -161,7 +160,7 @@ class Maths(Qwen4ExpBatchInvariantForward):
     def back(self, core, x, h, w, slots, s, shared): return self._inject((self._switch_glu(core, x, slots) * s[..., None]).sum(axis=-2) + shared, h, w)
 
 class Engine:
-    def __init__(self, home=HOME, gb=4.0, draft=DRAFT, draft_bits=4):
+    def __init__(self, home=HOME, gb=4.0):
         mx.set_cache_limit(600_000_000)   # more spare memory makes reading slower, not faster
         ix = json.load(open(f"{home}/index.json")); self.model_path = ix["model"]
         self.cfg = c = TextConfig(**{**{k: v for k, v in ix["text_config"].items() if v is not None and k in TextConfig.__dataclass_fields__}, "ple_storage": {"manifest": f"{home}/table.json"}})
@@ -170,18 +169,11 @@ class Engine:
         lm.model.embed_tokens = self.embed = Rows(f"{home}/embed.safetensors"); lm.set_dtype(mx.bfloat16)
         nn.quantize(lm, group_size=64, bits=4, class_predicate=lambda p, x: isinstance(x, nn.Linear) and ({"group_size": 64, "bits": 8} if p.endswith(("mlp.gate", "shared_expert_gate")) else True))
         self.dense, self.names, self.offsets, w = one_block(f"{home}/dense.safetensors"); lm.load_weights(w); lm.eval(); mx.eval(lm.parameters()); self.layers, self.mixer = lm.model.layers, lm.model.hyper_connection_mixer
-        self.V = Maths(); self.draft = None; self.core = None
-        if draft:
-            raw = json.load(open(f"{draft}/config.json")); conf = dflash2.DFlash2Config.from_dict({**raw, "is_causal": False})
-            conf.is_causal = bool(raw.get("is_causal")); d = dflash2.DFlash2DraftModel(conf)   # mlx-vlm's check refuses causal blocks, its attention can do them
-            d.load_weights(list(d.sanitize(mx.load(f"{draft}/model.safetensors")).items()))
-            if draft_bits: nn.quantize(d, group_size=64, bits=draft_bits, class_predicate=lambda p, x: isinstance(x, nn.Linear))
-            d.embed_tokens, d.lm_head = self.embed, lm.lm_head; d.eval(); mx.eval(d.parameters()); self.draft = d
-        self.eyes = list(self.draft.config.target_layer_ids) if self.draft else []; mx.clear_cache()
+        self.V = Maths(); self.core = None; mx.clear_cache()
     def fresh(self): return [ArraysCache(size=4 if "ple" in l else 2) if l.is_linear else QSAKVCache() for l in self.layers]
     def read(self, ids, state, tick=None):
-        """The text goes through the model; returns the last hidden row and what the draft model wants to see (last 2,047 tokens)."""
-        ids = np.asarray(ids, np.int64)[None]; T = ids.shape[1]; pool = self.pool; seen = []; belt = T > SMALL; want = self.draft.config.sliding_window - 1 if self.draft else 0
+        """The text goes through the model; returns the last hidden row."""
+        ids = np.asarray(ids, np.int64)[None]; T = ids.shape[1]; pool = self.pool; belt = T > SMALL
         h = mx.tile(self.embed(ids), (1, 1, self.cfg.hc_count)); ids = mx.array(ids); nxt = pool.ahead.submit(pool.load, 0, 0) if belt else None
         for i, (l, c) in enumerate(zip(self.layers, state)):
             sw = l.mlp.switch_mlp; side = i % 2
@@ -194,53 +186,36 @@ class Engine:
             h = out[0] if len(out) == 1 else mx.concatenate(out, axis=1); del out, x
             if belt:
                 s = np.concatenate([np.array(q).reshape(-1, 8) for q in sw._seen]); sw._belt, sw._seen = None, []; pool.now += 1; pool.keep(i, side, s)
-            if i in self.eyes: seen.append(self.mixer(h[:, -want:])); mx.eval(seen[-1])
             if tick: tick(i, h)
         if T == 0: raise ValueError("nothing to read")
         if belt:   # the last two layers are still on the belt: use them
             for i in (LAYERS - 2, LAYERS - 1):
                 e = np.flatnonzero(pool.where[i] < 0); pool.give(i, e, i % 2 * EXPERTS + e); pool.stamp[i % 2 * EXPERTS + e] = 1
-        out = self.mixer(h[:, -1:]), mx.concatenate(seen, axis=-1) if seen else None; mx.eval(out[0], *out[1:] if seen else []); del h, seen; mx.clear_cache(); return out
+        out = self.mixer(h[:, -1:]); mx.eval(out); del h; mx.clear_cache(); return out
     def close(self):
         if self.core: self.core.close(); self.core = None
         for f in self.pool.fd: os.close(f)
     def step(self, ids, state):
         """One pass over 1 to 8 tokens by MLX: the judge of the Metal core (core.py), which does the same several times faster."""
-        V, pool = self.V, self.pool; a = np.asarray(ids, np.int64)[None]; h = mx.tile(self.embed(a), (1, 1, self.cfg.hc_count)); a = mx.array(a); seen = []
+        V, pool = self.V, self.pool; a = np.asarray(ids, np.int64)[None]; h = mx.tile(self.embed(a), (1, 1, self.cfg.hc_count)); a = mx.array(a)
         for i, (l, c) in enumerate(zip(self.layers, state)):
             x, h, w, idx, s, shared = V.front(l, h, a, c); h = V.back(pool.all, x, h, w, mx.array(pool.need(i, np.array(idx))), s, shared)
-            if i in self.eyes: seen.append(V._hyper_connection(self.mixer, h))
-        return V._hyper_connection(self.mixer, h), mx.concatenate(seen, axis=-1) if seen else None
+        return V._hyper_connection(self.mixer, h)
     def logits(self, hidden): return self.V._linear(self.lm.lm_head, hidden)[0].astype(mx.float32)
-    def write(self, ids, seen, state, length, limit=512, stop=(), block=8, sure=.65, seed=None, past=None, **how):
-        """Yields tokens. ids: the last 1 to 8 tokens of the text, not read yet; state, seen: what read() made of the `length` tokens before them.
-        At the end the state holds self.length tokens: everything but the last token yielded. block: at most so many tokens a pass; 1: no proposals.
-        past: all tokens before ids; what the text has already said once is proposed again for nothing."""
-        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); rng = np.random.default_rng(seed); self.passes, self.took, self.draft_ms, self.trail = 0, [], 0.0, []; keep = 0
-        echo = Echo([*past, *ids]) if past is not None and block > 1 else None; dc = self.draft.make_cache() if self.draft and block > 1 and seen is not None else None; turn = Turns(bool(dc))
-        if dc:
-            for c in dc: c.offset = length - seen.shape[1]
-            seen = [seen]
+    def write(self, ids, state, length, limit=512, stop=(), past=(), block=8, pace=0, seed=None, **how):
+        """Yields tokens. ids: the last 1 to 8 tokens of the text, not read yet; state: what read() made of the `length` tokens before them, past: those tokens.
+        At the end the state holds self.length tokens: everything but the last token yielded.
+        block: at most so many tokens a pass, 1: no proposals; pace: not more tokens a second than this, for a cool Mac; how: temperature, top_p, top_k, min_p."""
+        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); rng = np.random.default_rng(seed); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
         try:
-            z = core.step(ids, 0); keep = len(ids); b = pick(real(z[-1]), rng, **how); done = 1
-            if self.draft: self.trail.append(core.taps(keep))
-            if dc: seen += self.trail
-            yield b
-            if echo: echo.add([b])
+            z = core.step(ids, 0); keep = len(ids); b = pick(real(z[-1]), rng, **how); echo.add([b]); done = 1; t = time.monotonic(); yield b
             while b not in stop and done < limit:
-                t = time.perf_counter(); prop = echo.say(min(block, limit - done) - 1) if echo else []; heard = bool(prop); n = min(block, 6, limit - done)
-                if turn.draft and n > 1 and not heard:
-                    c = Sure(); p = self.draft.draft_block(b, mx.concatenate(seen, axis=1)[:, -(self.draft.config.sliding_window - 1):] if len(seen) > 1 else seen[0], dc, n, c); q = mx.stack(c.p); mx.eval(p, q); seen = []
-                    prop = np.array(p)[0, :int((np.cumprod(np.array(q)) >= sure).sum())].tolist(); self.draft_ms += 1000 * (time.perf_counter() - t)
-                z = core.step([b, *prop], keep); new = []
+                prop = echo.say(min(block, limit - done) - 1); z = core.step([b, *prop], keep); new = []
                 for j in range(len(prop) + 1):
                     b = pick(real(z[j]), rng, **how); new.append(b)
                     if b in stop or j == len(prop) or b != prop[j]: break
-                keep = len(new); self.passes += 1; self.took.append((len(prop) + 1, keep)); done += keep
-                if self.draft: self.trail.append(core.taps(keep))
-                if dc: seen.append(self.trail[-1])
-                if echo: echo.add(new, len(prop) if heard else 0)
-                if not heard: turn.passed(time.perf_counter() - t, keep)
+                keep = len(new); self.passes += 1; self.took.append((len(prop) + 1, keep)); done += keep; echo.add(new, len(prop))
+                if pace: t = max(t + keep / pace, time.monotonic() - .5); time.sleep(max(0, t - time.monotonic()))
                 yield from new
         finally: self.length = core.end(state, keep)
 
@@ -261,24 +236,6 @@ class Echo:
         if n < 1 or not p: return []
         while m < self.need and m < p and x[p - 1 - m] == x[-1 - m]: m += 1
         return x[p:p + min(n, self.size)] if m >= self.need else []
-
-class Turns:
-    """Does the draft pay? Both ways are timed on the text at hand; the quicker one writes on, the other gets another chance later and later."""
-    def __init__(self, able): self.able, self.draft, self.cost, self.left, self.rest, self.trial, self.t, self.n = able, able, {}, 10, 48, True, 0.0, 0
-    def passed(self, seconds, tokens):
-        if not self.able: return
-        self.t += seconds; self.n += tokens; self.left -= 1
-        if self.left: return
-        self.cost[self.draft] = self.t / self.n; self.t = self.n = 0
-        if self.trial and len(self.cost) < 2: self.draft = not self.draft; self.left = 6
-        elif self.trial: best = min(self.cost, key=self.cost.get); self.rest = min(384, self.rest * 2); self.draft, self.trial, self.left = best, False, self.rest
-        else: self.draft, self.trial, self.left = not self.draft, True, 6
-
-class Sure:
-    """The draft's own certainty for every token of a block."""
-    def __init__(self): self.p = []
-    def __call__(self, q): return mx.argmax(q, axis=-1)
-    def sample_proposal(self, s): self.p.append(mx.softmax(s.astype(mx.float32), axis=-1).max()); return mx.argmax(s, axis=-1)
 
 def real(a): return (a.astype(np.uint32) << 16).view(np.float32)
 def pick(z, rng, temperature=0.0, top_p=1.0, top_k=0, min_p=0.0):

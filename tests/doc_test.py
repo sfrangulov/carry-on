@@ -1,4 +1,5 @@
 """A long document through the server: first question reads it, the others must not; after a restart the state comes from the disk."""
+import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
 import json, os, sys, time, urllib.request
 Q = json.load(open("questions.json")); doc = open(os.path.expanduser("~/projects/claude-code-handbook-ru/README.md"), encoding="utf-8").read()[:int(sys.argv[1]) if len(sys.argv) > 1 else 34000]
 for q in (Q if isinstance(Q, list) else Q["questions"])[:int(sys.argv[2]) if len(sys.argv) > 2 else 3]:

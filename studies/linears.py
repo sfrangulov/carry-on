@@ -1,6 +1,6 @@
 """linears.py: 4-bit products for blocks of T tokens: mlx-vlm's exact kernel, the same cut into pieces of 3 and 2, MLX's own product. Same bits or not?"""
 import time, numpy as np, mlx.core as mx, mlx.nn as nn, dream
-e = dream.Engine(gb=2, draft=None); V = e.V; l = e.layers[4]
+e = dream.Engine(gb=2); V = e.V; l = e.layers[4]
 def ms(f, n=30):
     mx.eval([f() for _ in range(2)]); r = []
     for _ in range(5): t = time.perf_counter(); mx.eval([f() for _ in range(n)]); r.append((time.perf_counter() - t) / n * 1000)

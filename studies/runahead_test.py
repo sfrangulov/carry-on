@@ -4,7 +4,7 @@ import sys, numpy as np, mlx.core as mx, dream, bench
 from mlx_vlm.models.cache import ArraysCache
 from talk import copied
 from transformers import AutoTokenizer
-task, N = sys.argv[1], int(sys.argv[2]); FAR = 3; e = dream.Engine(gb=4, draft=None); V, pool = e.V, e.pool; tok = AutoTokenizer.from_pretrained(e.model_path)
+task, N = sys.argv[1], int(sys.argv[2]); FAR = 3; e = dream.Engine(gb=4); V, pool = e.V, e.pool; tok = AutoTokenizer.from_pretrained(e.model_path)
 ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": bench.TASKS[task]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False); st = e.fresh(); h, _ = e.read(ids, st); b = int(mx.argmax(e.logits(h)[-1]).item())
 hit, real, waste, waits = np.zeros(FAR), np.zeros(FAR), np.zeros(FAR), 0
 for k in range(N):

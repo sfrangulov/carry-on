@@ -1,7 +1,8 @@
 """speed.py GB TOKENS TASK [-t] [-a: no running ahead]: the core writing one token at a time, where the time goes."""
+import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
 import sys, time, numpy as np, mlx.core as mx, dream, core, bench
 from transformers import AutoTokenizer
-gb, N, task = float(sys.argv[1]), int(sys.argv[2]), sys.argv[3]; e = dream.Engine(gb=gb, draft=None); tok = AutoTokenizer.from_pretrained(e.model_path)
+gb, N, task = float(sys.argv[1]), int(sys.argv[2]), sys.argv[3]; e = dream.Engine(gb=gb); tok = AutoTokenizer.from_pretrained(e.model_path)
 ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": bench.TASKS[task]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False)
 st = e.fresh(); h, _ = e.read(ids, st); c = core.Core(e); c.l.core_ahead(c.c, '-a' not in sys.argv); c.begin(st, len(ids)); b = int(np.argmax(np.array(e.logits(h))[-1])); out = [b]; c.step([b]); c.stat[:] = 0; t = time.perf_counter(); rows = pick = 0
 b = int(core.real(c.view("logits", (248320,))).argmax()); out.append(b)

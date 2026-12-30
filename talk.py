@@ -11,7 +11,7 @@ STATES = os.path.expanduser("~/.cache/dream-engine/states")
 
 class Saved:
     """The model's state after a text, so that the text need not be read again."""
-    def __init__(self, ids, state, seen): self.ids, self.state, self.seen = list(ids), copied(state), seen; self.bytes = sum(x.nbytes for c in self.state for x in (c.cache if isinstance(c, ArraysCache) else c.state) if isinstance(x, mx.array))
+    def __init__(self, ids, state): self.ids, self.state = list(ids), copied(state); self.bytes = sum(x.nbytes for c in self.state for x in (c.cache if isinstance(c, ArraysCache) else c.state) if isinstance(x, mx.array))
 def copied(state):   # other array objects over the same memory: MLX copies on write
     out = []
     for c in state:
@@ -23,19 +23,19 @@ def copied(state):   # other array objects over the same memory: MLX copies on w
 
 class Talk:
     ROOM, DISK, LONG = 7e8, 6e9, 1500   # bytes for states in memory and on the disk; shorter texts are not worth a file
-    def __init__(self, gb=4.0, save=True, home=dream.HOME, draft=dream.DRAFT):
-        self.e = e = dream.Engine(home, gb, draft if draft and os.path.isdir(draft) else None); self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
+    def __init__(self, gb=4.0, save=True, pace=0, home=dream.HOME):
+        self.e = e = dream.Engine(home, gb); self.pace = pace; self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
         self.stop = {i("<|im_end|>"), i("<|endoftext|>")}; self.start, self.think, self.unthink, self.tool, self.untool = (i(x) for x in ("<|im_start|>", "<think>", "</think>", "<tool_call>", "</tool_call>")); os.makedirs(STATES, exist_ok=True)
         try: self.how = {k: v for k, v in json.load(open(f"{e.model_path}/generation_config.json")).items() if k in ("temperature", "top_p", "top_k")}
         except OSError: self.how = dict(temperature=1.0, top_p=.95, top_k=20)
     def close(self): self.kept = []; self.e.close()
     # ---- saved states
-    def remember(self, ids, state, seen, disk=False):
-        self.kept = [k for k in self.kept if k.ids != list(ids)] + [Saved(ids, state, seen)]; self.thin()
+    def remember(self, ids, state, disk=False):
+        self.kept = [k for k in self.kept if k.ids != list(ids)] + [Saved(ids, state)]; self.thin()
         if disk and self.save and len(ids) >= self.LONG:
             a = np.array(ids, np.int32); path = f"{STATES}/{hashlib.sha256(a.tobytes()).hexdigest()[:24]}"
             if not os.path.exists(path + ".safetensors"):
-                T = {"seen": seen} if seen is not None else {}; ratio = {}
+                T, ratio = {}, {}
                 for i, c in enumerate(state):
                     for j, x in enumerate(c.cache if isinstance(c, ArraysCache) else c.state):
                         if isinstance(x, mx.array): T[f"{i}.{j}"] = mx.contiguous(x)
@@ -61,8 +61,8 @@ class Talk:
                     v = [T.get(f"{i}.{j}", plain.get(f"{i}.{j}")) for j in range(len(c.cache) if isinstance(c, ArraysCache) else 6)]
                     if isinstance(c, ArraysCache): c.cache = v
                     else: c.state = tuple(v)
-                seen = T.get("seen"); mx.eval(list(T.values())); best = Saved(ids[:n], state, seen); self.kept.append(best); self.thin()
-        return (list(best.ids), copied(best.state), best.seen) if best else ([], self.e.fresh(), None)
+                T.pop("seen", None); mx.eval(list(T.values())); best = Saved(ids[:n], state); self.kept.append(best); self.thin()
+        return (list(best.ids), copied(best.state)) if best else ([], self.e.fresh())
     def parts(self, ids, a, cut):
         """Where to stop reading and save: before the last message, and where a long text read earlier went another way."""
         at = [i for i, x in enumerate(ids[:cut]) if x == self.start]; stops = {at[-1]} if at else set(); x = np.array(ids[:cut], np.int32); old = [np.array(k.ids, np.int32) for k in self.kept] + [np.fromfile(f"{STATES}/{f}", np.int32) for f in os.listdir(STATES) if f.endswith(".ids")]
@@ -81,13 +81,13 @@ class Talk:
             if m.get("tool_calls"): m["tool_calls"] = [{**c, "function": {**c["function"], "arguments": json.loads(a or "{}") if isinstance(a := c["function"].get("arguments"), str) else a or {}}} for c in m["tool_calls"]]
             ms.append(m)
         return self.tok.encode(self.tok.apply_chat_template(ms, tools=tools or None, tokenize=False, add_generation_prompt=True, reasoning_effort=effort), add_special_tokens=False)
-    def answer(self, ids, limit=4096, tools=None, tick=None, block=6, seed=None, **how):
+    def answer(self, ids, limit=4096, tools=None, tick=None, block=8, seed=None, **how):
         """Yields (kind, text): "think", "text", "tool" (a dict), last "end" with the figures. how: temperature, top_p, top_k, min_p; the model's own values by default."""
-        e = self.e; t0 = time.time(); cut = max(len(ids) - 8, len(ids) - 1 - ids[::-1].index(self.start) if self.start in ids else 0) if len(ids) > 8 else 1; cut = max(1, min(cut, len(ids) - 1)); had, state, seen = self.recall(ids[:cut + 1])
+        e = self.e; t0 = time.time(); cut = max(len(ids) - 8, len(ids) - 1 - ids[::-1].index(self.start) if self.start in ids else 0) if len(ids) > 8 else 1; cut = max(1, min(cut, len(ids) - 1)); had, state = self.recall(ids[:cut + 1])
         for a, b in self.parts(ids, len(had), cut):   # what other questions may share is read and saved on its own
-            _, s = e.read(ids[a:b], state, (lambda i, h: tick((a + (b - a) * (i + 1) / dream.LAYERS) / cut)) if tick else None); seen = s if seen is None or s is None else mx.concatenate([seen, s], axis=1)[:, -2047:]; mx.eval(seen if seen is not None else []); self.remember(ids[:b], state, seen, disk=b - a >= self.LONG)
+            e.read(ids[a:b], state, (lambda i, h: tick((a + (b - a) * (i + 1) / dream.LAYERS) / cut)) if tick else None); self.remember(ids[:b], state, disk=b - a >= self.LONG)
         t1 = time.time(); out = []; kind = "think" if ids[-1] == self.think else "text"; say = Speaker(self.tok); reason = "length"; call = []; first = None
-        for b in e.write(ids[cut:], seen, state, cut, limit, self.stop, block, seed=seed, **{**self.how, **how}):
+        for b in e.write(ids[cut:], state, cut, limit, self.stop, ids[:cut], block, self.pace, seed, **{**self.how, **how}):
             first = first or time.time(); out.append(b)
             if b in self.stop: reason = "stop"; break
             if kind == "tool":
@@ -103,7 +103,7 @@ class Talk:
             if s := say(b): yield kind, s
         if s := say.rest(): yield kind if kind != "tool" else "text", s
         if self.untool in out and reason == "stop": reason = "tool"
-        full = (ids + out)[:e.length]; self.remember(full, state, mx.concatenate([seen, *e.trail], axis=1)[:, -2047:] if seen is not None else None)
+        full = (ids + out)[:e.length]; self.remember(full, state)
         w = time.time() - (first or t1); yield "end", dict(reason=reason, prompt=len(ids), known=len(had), written=len(out), read_s=round(t1 - t0, 2), first_s=round((first or t1) - t0, 2), per_s=round((len(out) - 1) / w, 1) if w > 0 and len(out) > 1 else None, a_pass=round((len(out) - 1) / max(1, e.passes), 2))
 
 class Speaker:

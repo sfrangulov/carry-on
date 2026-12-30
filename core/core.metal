@@ -27,10 +27,10 @@ kernel void hold(volatile coherent(system) device uint* flag [[buffer(0)]], cons
   lost[0] = 1;   // never hang the screen: give up, the processor sees it
 }
 
-// ---- hyper-connection: h += branch * gate, then the norm of h with one or two sets of weights
-constant bool ADD [[function_constant(0)]]; constant bool TWO [[function_constant(1)]];
+// ---- hyper-connection: h += branch * gate, then the norm of h
+constant bool ADD [[function_constant(0)]];
 kernel void hc_in(device const bf* h [[buffer(0)]], device const bf* branch [[buffer(1), function_constant(ADD)]], device const bf* inj [[buffer(2), function_constant(ADD)]],
-                  device const bf* w0 [[buffer(3)]], device bf* n0 [[buffer(4)]], device const bf* w1 [[buffer(5), function_constant(TWO)]], device bf* n1 [[buffer(6), function_constant(TWO)]], device bf* to [[buffer(7), function_constant(ADD)]],
+                  device const bf* w0 [[buffer(3)]], device bf* n0 [[buffer(4)]], device bf* to [[buffer(5), function_constant(ADD)]],
                   uint2 g [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]], uint sl [[thread_index_in_simdgroup]]) {
   threadgroup float part[8]; uint s = g.x * 2048 + l * 8, at = g.y * 8192 + s; device const bf4* p = (device const bf4*)(h + at); float4 a = float4(p[0]), b = float4(p[1]);
   if (ADD) { device bf4* o = (device bf4*)(to + at);
@@ -39,8 +39,7 @@ kernel void hc_in(device const bf* h [[buffer(0)]], device const bf* branch [[bu
   }
   float e = simd_sum(dot(a, a) + dot(b, b)); if (sl == 0) part[sg] = e; threadgroup_barrier(mem_flags::mem_threadgroup);
   float t = 0; for (uint i = 0; i < 8; i++) t += part[i]; float r = rsqrt(t / 2048 + EPS); a *= r; b *= r;
-#define OUT(w, n) { device const bf4* u = (device const bf4*)(w + s); device bf4* o = (device bf4*)(n + at); o[0] = bf4(a * (1 + float4(u[0]))); o[1] = bf4(b * (1 + float4(u[1]))); }
-  OUT(w0, n0) if (TWO) OUT(w1, n1)
+  device const bf4* u = (device const bf4*)(w0 + s); device bf4* z = (device bf4*)(n0 + at); z[0] = bf4(a * (1 + float4(u[0]))); z[1] = bf4(b * (1 + float4(u[1])));
 }
 // four streams -> one: x[k] = mean over s of sigmoid(up[s,k] . silu(d / 4)) * normed[s,k]
 kernel void hc_mix(device const uint* w [[buffer(0)]], device const bf* sc [[buffer(1)]], device const bf* bi [[buffer(2)]], device const bf* d [[buffer(3)]], device const bf* normed [[buffer(4)]],
