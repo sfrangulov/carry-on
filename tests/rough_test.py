@@ -1,0 +1,10 @@
+"""The server under rough handling: a client that leaves, two at once, thinking with the model's own sampling, sleep and return."""
+import json, socket, threading, time, urllib.request
+U = "http://127.0.0.1:8765"
+def ask(**b): return json.load(urllib.request.urlopen(urllib.request.Request(U + "/v1/chat/completions", json.dumps(b).encode(), {"Content-Type": "application/json"}), timeout=200))
+b = json.dumps(dict(messages=[dict(role="user", content="Напиши длинную сказку про кота.")], stream=True, reasoning_effort="none", max_tokens=2000)).encode(); s = socket.create_connection(("127.0.0.1", 8765)); s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(b) + b); got = b""
+while got.count(b"data:") < 12: got += s.recv(4096)
+s.close(); t = time.time(); r = ask(messages=[dict(role="user", content="Сколько будет 12*12? Только число.")], reasoning_effort="none", temperature=0); print(f"1 a client left in the middle, the next one waited {time.time() - t:.1f} s:", r["choices"][0]["message"]["content"])
+out = {}; th = [threading.Thread(target=lambda k=k: out.update({k: ask(messages=[dict(role="user", content=f"Сколько будет {k}+1? Только число.")], reasoning_effort="none", temperature=0)["choices"][0]["message"]["content"]})) for k in (10, 20)]; [x.start() for x in th]; [x.join() for x in th]; print("2 two at once:", out)
+r = ask(messages=[dict(role="user", content="У Маши 3 яблока, у Пети вдвое больше, половину своих он отдал Маше. Сколько у Маши?")], max_tokens=1500); m = r["choices"][0]["message"]; print("3 thinking:", len(m.get("reasoning_content") or ""), "letters of thoughts |", (m["content"] or "")[-160:].replace("\n", " "), "|", r["timings"]["per_s"], "tok/s,", r["timings"]["written"], "tokens")
+time.sleep(24); h = json.load(urllib.request.urlopen(U + "/health")); t = time.time(); r = ask(messages=[dict(role="user", content="Столица Франции? Одно слово.")], reasoning_effort="none", temperature=0); print("4 after a sleep:", h, f"back in {time.time() - t:.1f} s:", r["choices"][0]["message"]["content"])

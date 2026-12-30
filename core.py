@@ -11,6 +11,9 @@ def build():
     return l
 
 def ptr(a): return C.c_void_p(a.ctypes.data)
+def plain(w, s, b):
+    """4-bit rows to float16: a few rows are quicker by hand than through the GPU."""
+    q = np.ascontiguousarray(w).view(np.uint8); x = np.empty((*q.shape, 2), np.float32); x[..., 0] = q & 15; x[..., 1] = q >> 4; x = x.reshape(len(q), -1, 64); return (x * s[..., None].astype(np.float32) + b[..., None].astype(np.float32)).astype(np.float16).reshape(len(q), -1).view(np.uint16)
 def half(a): return np.array(a.astype(mx.float16).view(mx.uint16))
 
 class Core:
@@ -43,7 +46,8 @@ class Core:
         p = self.e.layers[1].ple.ple_embedding; eos = p.eos_token_id; t = self.past[-2:] + list(ids); n = len(ids); a, b, c = np.array(t[2:]), np.array(t[1:-1]), np.array(t[:-2]); c = np.where(b == eos, eos, c)
         if not hasattr(self, "mult"): self.mult, self.size, self.at = (np.array(x) for x in (p.layer_multipliers, p.ngram_heads_vocab_sizes, p.ngram_heads_offsets))
         m = self.mult; two = a * m[0] ^ b * m[1]; three = two ^ c * m[2]; i = np.concatenate([two[:, None] % self.size[:8], three[:, None] % self.size[8:]], axis=1) + self.at
-        return half(self.e.embed(np.array(ids))), half(p.ngram_embedding(mx.array(i)).reshape(n, 2048))
+        w, s, b = p.ngram_embedding._read_rows(i.reshape(-1)); wide = lambda x: (x.astype(np.uint32) << 16).view(np.float32)   # the table on the disk is in bfloat16
+        return plain(*(m[ids] for m in self.e.embed._m)), plain(w, wide(s), wide(b)).reshape(n, 2048)
     def step(self, ids, keep=None):
         """One pass; keep: how many tokens of the pass before stay."""
         keep = self.keep if keep is None else keep; self.past = (self.past + self.last[:keep])[-2:] if keep else self.past; self.length += keep; n = len(ids); emb, ng = self.rows(ids)

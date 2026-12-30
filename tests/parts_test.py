@@ -6,8 +6,8 @@ e = dream.Engine(gb=4.0); tok = AutoTokenizer.from_pretrained(e.model_path); ids
 st = e.fresh(); e.read(ids[:n], st); c = core.Core(e); c.begin(st, n); e.V.exact = True
 st2 = e.fresh(); e.read(ids[:n], st2)          # the same reading once more: MLX against itself with its fast maths
 r = lambda a, b: float(np.linalg.norm(a.astype(np.float64) - b) / (np.linalg.norm(b.astype(np.float64)) + 1e-9))
-x = ids[n:n + 1]; z = core.real(c.step(x)).copy(); h, _ = e.step(x, st)
-V = e.V; old = V._linear, V._linears; V._linear = lambda q, x: q(x); V._linears = lambda qs, x: tuple(q(x) for q in qs); h2, _ = e.step(x, st2); y2 = np.array(e.logits(h2)); V._linear, V._linears = old; y = np.array(e.logits(h))
+x = ids[n:n + 1]; z = core.real(c.step(x)).copy(); h = e.step(x, st)
+V = e.V; old = V._linear, V._linears; V._linear = lambda q, x: q(x); V._linears = lambda qs, x: tuple(q(x) for q in qs); h2 = e.step(x, st2); y2 = np.array(e.logits(h2)); V._linear, V._linears = old; y = np.array(e.logits(h))
 rows = []
 for i, (s, s2) in enumerate(zip(st, st2)):
     if i % 4 != 3: a = core.real(c.view("conv", (4, 8192), i=i)[3]); b = np.array(s[0].astype(mx.float32))[0, 2]; b2 = np.array(s2[0].astype(mx.float32))[0, 2]; rows.append((i, "q", r(a[:2048], b[:2048]), "k", r(a[2048:4096], b[2048:4096]), "v", r(a[4096:], b[4096:]), "| mlx fast", r(b2, b)))
