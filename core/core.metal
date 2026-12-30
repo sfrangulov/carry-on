@@ -68,6 +68,23 @@ kernel void few_rows(device const uint* w [[buffer(0)]], device const bf* sc [[b
   if (sg == 0 && l == 0) { float t = 0; for (uint i = 0; i < sgs; i++) t += part[i]; y[g.y * N + row] = bf(t); }
 }
 
+// the big products: up to four tokens read the weights together, and the result does not depend on how many do. Four rows a simdgroup, eight weights a step (kernels/mul.mm compares variants)
+constant uint TT [[function_constant(5)]];
+kernel void mul_many(device const uint* w [[buffer(0)]], device const bf* sc [[buffer(1)]], device const bf* bi [[buffer(2)]], device const bf* x [[buffer(3)]], device bf* y [[buffer(4)]], constant uint& K [[buffer(5)]], constant uint& N [[buffer(6)]],
+                     uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
+  uint row = g * 8 + sg * 4, per = EIGHT ? 2 : 1, words = K / 8 * per, G = K / 64; float4 acc[4]; for (uint t = 0; t < TT; t++) acc[t] = 0;
+  device const uint* W = w + row * words + l * per; device const bf* S = sc + row * G + l / 8; device const bf* B = bi + row * G + l / 8; device const bf4* X = (device const bf4*)x + l * 2;
+  for (uint k = 0; k < K; k += 256) {
+    float4 u[4], v[4], sum; for (uint t = 0; t < TT; t++) { float4 a = float4(X[t * (K / 4)]), b = float4(X[t * (K / 4) + 1]); sum[t] = dot(a + b, float4(1)); if (EIGHT) { u[t] = a; v[t] = b; } else { u[t] = float4(a.xz, b.xz); v[t] = float4(a.yw, b.yw); } }
+    for (uint r = 0; r < 4; r++) {
+      uint q = W[r * words]; float4 a, b; if (EIGHT) { a = float4(as_type<uchar4>(q)); b = float4(as_type<uchar4>(W[r * words + 1])); } else { a = float4(as_type<uchar4>(q & 0x0f0f0f0fu)); b = float4(as_type<uchar4>((q >> 4) & 0x0f0f0f0fu)); }
+      float s = S[r * G], z = B[r * G]; for (uint t = 0; t < TT; t++) acc[t][r] += s * (dot(a, u[t]) + dot(b, v[t])) + z * sum[t];
+    }
+    W += 32 * per; S += 4; B += 4; X += 64;
+  }
+  for (uint t = 0; t < TT; t++) { float4 a = simd_sum(acc[t]); if (l == 0) ((device bf4*)(y + t * N + row))[0] = bf4(a); }
+}
+
 // ---- recurrent layer
 // causal convolution over the last 4 tokens, silu, and unit length for q and k. hist: 3 rows kept + T new ones; groups 0-15 q, 16-31 k, 32-63 v
 kernel void rec_prep(device const bf* hist [[buffer(0)]], device const bf* w [[buffer(1)]], device bf* out [[buffer(2)]], uint2 g [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]]) {

@@ -7,7 +7,7 @@ def build():
     lib, src = f"{HERE}/core/libcore.dylib", f"{HERE}/core/core.mm"
     if not os.path.exists(lib) or os.path.getmtime(lib) < os.path.getmtime(src):
         subprocess.run(["clang++", "-std=c++20", "-O3", "-fobjc-arc", "-shared", "-fPIC", "-framework", "Metal", "-framework", "Foundation", "-o", lib, src], check=True)
-    l = C.CDLL(lib); l.core_new.restype = C.c_void_p; l.core_error.restype = C.c_char_p; l.core_part.restype = C.c_void_p; l.core_room.restype = C.c_size_t
+    l = C.CDLL(lib); l.core_new.restype = C.c_void_p; l.core_error.restype = C.c_char_p; l.core_part.restype = C.c_void_p; l.core_room.restype = C.c_size_t; l.core_spent.restype = C.c_char_p
     return l
 
 def ptr(a): return C.c_void_p(a.ctypes.data)
@@ -28,7 +28,7 @@ class Core:
         p = self.l.core_part(self.c, what.encode(), i); return np.ctypeslib.as_array(C.cast(C.c_void_p(p), C.POINTER(C.c_uint8)), (int(np.prod(shape)) * np.dtype(kind).itemsize,)).view(kind).reshape(shape)
     def begin(self, state, length, room=4096):
         """Take over the state that reading left behind."""
-        self.e.pool.settle(); self.l.core_begin(self.c, length, length + room); self.length = length; cap = self.cap = self.l.core_room(self.c)
+        self.l.core_begin(self.c, length, length + room); self.length = length; cap = self.cap = self.l.core_room(self.c)
         for i, c in enumerate(state):
             if i % 4 != 3:
                 self.view("conv", (3, 8192), i=i)[:] = half(c[0])[0]; self.view("S", (32, 128, 128), np.float32, i)[:] = np.array(c[1].astype(mx.float32))[0]
@@ -63,4 +63,4 @@ class Core:
                 bk = self.view("BK", (cap // 4, 128), i=i)[:n // 4]; b0 = c.index_block_keys; b0 = b0 if b0 is None else back(bk).reshape(*b0.shape[:-2], n // 4, 128); c.state = (k, v, back(self.view("IK", (cap, 128), i=i)[:n]), mx.concatenate([pos, more], axis=-1), b0, c.index_block_ratio)
         mx.eval([c.state for c in state]); return n
     def taps(self, n): return mx.array(np.concatenate([self.view("seen", (len(self.e.eyes), T8, 2048))[j, :n] for j in range(len(self.e.eyes))], axis=-1)).view(mx.bfloat16)[None]
-def real(a): return (a.astype(np.uint32) << 16).view(np.float32)
+from dream import real

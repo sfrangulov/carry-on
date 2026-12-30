@@ -57,25 +57,27 @@ struct Core {
 
   // ---- encoding
   id<MTLComputeCommandEncoder> enc; id<MTLComputePipelineState> last;
-  void bar() { [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; }
-  void use(id<MTLComputePipelineState> p) { if (p != last) [enc setComputePipelineState:p]; last = p; }
+  // with `prof` every stage becomes an encoder of its own with time stamps: slower as a whole, but it shows the shares
+  bool prof = false; id<MTLFence> order_; id<MTLCommandBuffer> pcb; id<MTLCounterSampleBuffer> marks; std::vector<str> stages; std::unordered_map<str, double> spent; std::unordered_map<void*, str> names;
+  void open_stage() { MTLComputePassDescriptor* d = [MTLComputePassDescriptor computePassDescriptor]; d.dispatchType = MTLDispatchTypeConcurrent; d.sampleBufferAttachments[0].sampleBuffer = marks; d.sampleBufferAttachments[0].startOfEncoderSampleIndex = stages.size() * 2; d.sampleBufferAttachments[0].endOfEncoderSampleIndex = stages.size() * 2 + 1; stages.push_back(""); enc = [pcb computeCommandEncoderWithDescriptor:d]; last = nil; if (!order_) order_ = [dev newFence]; if (stages.size() > 1) [enc waitForFence:order_]; }
+  void bar() { if (prof) { [enc updateFence:order_]; [enc endEncoding]; open_stage(); } else [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; }
+  void use(id<MTLComputePipelineState> p) { if (p != last) [enc setComputePipelineState:p]; last = p; if (prof) { if (names.empty()) for (auto& q : pipes) names[(__bridge void*)q.second] = q.first; auto& n = names[(__bridge void*)p]; if (stages.back().find(n) == str::npos) stages.back() += (stages.back().empty() ? "" : " + ") + n; } }
   void bind(std::initializer_list<Arg> l, int i = 0) { for (auto& a : l) { if (a.b) [enc setBuffer:a.b offset:a.o atIndex:i]; i++; } }
   void val32(uint32_t v, int i) { [enc setBytes:&v length:4 atIndex:i]; }
   void go(int x, int y, int z, int t) { [enc dispatchThreadgroups:MTLSizeMake(x, y, z) threadsPerThreadgroup:MTLSizeMake(t, 1, 1)]; }
-  void mul(const Mat& m, Arg x, Arg y, int T) {
-    int lim = m.K <= 2048 && m.N <= 2048 ? 14 : m.K <= 4096 && m.N <= 4096 ? 10 : 6; str b = "_bfloat16_t_gs_64_b_" + std::to_string(m.bits) + "_hgs_0"; bind({m.w, m.s, m.b, x, y}); val32(m.K, 5); val32(m.N, 6);
-    if (T < lim) { static id<MTLComputePipelineState> q4, q8; auto& p = m.bits == 4 ? q4 : q8; if (!p) p = pipe("qmv" + b, mlx, "affine_qmv_fast" + b + "_batch_0_pr_0_r_4"); use(p); [enc dispatchThreadgroups:MTLSizeMake(T, m.N / 8, 1) threadsPerThreadgroup:MTLSizeMake(32, 2, 1)]; }
-    else { use(pipe("qmm" + b, mlx, "affine_qmm_t" + b + "_alN_1_batch_0_bm_32_bn_32")); val32(T, 7); [enc dispatchThreadgroups:MTLSizeMake((m.N + 31) / 32, (T + 31) / 32, 1) threadsPerThreadgroup:MTLSizeMake(32, 2, 2)]; }
+  void mul(const Mat& m, Arg x, Arg y, int T) {   // up to four tokens read the weights together
+    bind({m.w, m.s, m.b}); val32(m.K, 5); val32(m.N, 6);
+    for (int t = 0; t < T; t += 4) { int n = std::min(4, T - t); auto& p = p_mul[m.bits == 8][n]; if (!p) p = special("mul_many", false, false, 0, m.bits == 8, false, n); use(p); bind({x.at(size_t(t) * m.K * 2), y.at(size_t(t) * m.N * 2)}, 3); go(m.N / 8, 1, 1, 64); }
   }
-  id<MTLComputePipelineState> special(const char* fn, bool add, bool two, uint32_t rk, bool eight, bool one) {   // a kernel with its constants
-    MTLFunctionConstantValues* c = [MTLFunctionConstantValues new]; [c setConstantValue:&add type:MTLDataTypeBool atIndex:0]; [c setConstantValue:&two type:MTLDataTypeBool atIndex:1]; [c setConstantValue:&rk type:MTLDataTypeUInt atIndex:2]; [c setConstantValue:&eight type:MTLDataTypeBool atIndex:3]; [c setConstantValue:&one type:MTLDataTypeBool atIndex:4];
-    return pipe(str(fn) + (add ? "a" : "") + (two ? "t" : "") + std::to_string(rk) + (eight ? "e" : "") + (one ? "o" : ""), own, fn, c);
+  id<MTLComputePipelineState> special(const char* fn, bool add, bool two, uint32_t rk, bool eight, bool one, uint32_t tt = 1) {   // a kernel with its constants
+    MTLFunctionConstantValues* c = [MTLFunctionConstantValues new]; [c setConstantValue:&add type:MTLDataTypeBool atIndex:0]; [c setConstantValue:&two type:MTLDataTypeBool atIndex:1]; [c setConstantValue:&rk type:MTLDataTypeUInt atIndex:2]; [c setConstantValue:&eight type:MTLDataTypeBool atIndex:3]; [c setConstantValue:&one type:MTLDataTypeBool atIndex:4]; [c setConstantValue:&tt type:MTLDataTypeUInt atIndex:5];
+    return pipe(str(fn) + (add ? "a" : "") + (two ? "t" : "") + std::to_string(rk) + (eight ? "e" : "") + (one ? "o" : "") + "_" + std::to_string(tt), own, fn, c);
   }
   void hc_in(bool add, std::initializer_list<std::pair<Arg, Arg>> w, int T) {
     use(p_hc[add][w.size() == 2]); bind({h}); if (add) bind({branch, inj}, 1); int i = 3; for (auto& q : w) { bind({q.first, q.second}, i); i += 2; } go(4, T, 1, 256);
   }
   id<MTLComputePipelineState> P(const char* fn) { return pipe(fn, own, fn); }
-  id<MTLComputePipelineState> p_hc[2][2], p_few4, p_few8, p_mix, p_one, p_in, p_out, p_pub, p_hold, p_prep, p_scan, p_rout, p_aprep, p_ablk, p_pick, p_att, p_pg, p_pa;
+  id<MTLComputePipelineState> p_hc[2][2], p_mul[2][5], p_few4, p_few8, p_mix, p_one, p_in, p_out, p_pub, p_hold, p_prep, p_scan, p_rout, p_aprep, p_ablk, p_pick, p_att, p_pg, p_pa;
   void few(const Mat& m, Arg x, Arg y, int T) { use(m.bits == 8 ? p_few8 : p_few4); bind({m.w, m.s, m.b, x, y}); val32(m.N, 5); go(m.N, T, 1, 256); }
   void mix(const Hc& c, Arg dn, Arg normed, Arg out, const Pass& P) { use(p_mix); bind({c.up.w, c.up.s, c.up.b, dn, normed, out}); [enc setBytes:&P length:sizeof P atIndex:6]; go(512, 1, 1, 128); }
   void publish(Arg from, Arg to, Arg flag, uint32_t v, uint32_t n) { use(p_pub); bind({from, to, flag}); val32(v, 3); val32(n, 4); go(1, 1, 1, 256); }
@@ -147,7 +149,8 @@ struct Core {
       if (ring + TM > RING) { for (auto& l : layer) if (l.lin) memmove(l.hist.p(), l.hist.p() + size_t(ring - 3) * H * 2, 3 * H * 2); ring = 3; }
       if (pring + TM > RING) { memmove(phist.p(), phist.p() + size_t(pring - 9) * H * 2, 9 * H * 2); pring = 9; }
       for (int t = 0; t < T; t++) for (int s = 0; s < 4; s++) memcpy(h.p() + (t * H + s * D) * 2, emb + t * D, D * 2); memcpy(ngram.p(), ng, T * D * 2);
-      if (fresh) { [home commit]; [home requestResidency]; fresh = false; } uint32_t tag = uint32_t(++serial * 64); double t0 = now_ms(); id<MTLCommandBuffer> cb = [queue commandBufferWithUnretainedReferences]; enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]; encode(T, tag); [enc endEncoding]; enc = nil; [cb commit]; double t1 = now_ms(); stat[5] += t1 - t0;
+      if (fresh) { [home commit]; [home requestResidency]; fresh = false; } uint32_t tag = uint32_t(++serial * 64); double t0 = now_ms(); id<MTLCommandBuffer> cb = [queue commandBufferWithUnretainedReferences]; if (prof) { pcb = cb; stages.clear(); names.clear(); if (!marks) { MTLCounterSampleBufferDescriptor* d = [MTLCounterSampleBufferDescriptor new]; for (id<MTLCounterSet> s in dev.counterSets) if ([s.name isEqualToString:MTLCommonCounterSetTimestamp]) d.counterSet = s; d.sampleCount = 2000; d.storageMode = MTLStorageModeShared; marks = [dev newCounterSampleBufferWithDescriptor:d error:nil]; } open_stage(); }
+      else enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]; encode(T, tag); [enc endEncoding]; enc = nil; [cb commit]; double t1 = now_ms(); stat[5] += t1 - t0;
       { const float half[3] = {2, 20, 200}; for (int k = 0; k < 3; k++) { float q = std::exp2(-float(std::max(1u, keep)) / half[k]); float* u = use_ + k * LAYERS * EXPERTS; for (int e = 0; e < LAYERS * EXPERTS; e++) u[e] *= q; } }
       auto seq = [](Arg f) { return (std::atomic<uint32_t>*)f.p(); };
       for (int i = 0; i < LAYERS; i++) {
@@ -156,6 +159,7 @@ struct Core {
         seq(fready)->store(tag + i, std::memory_order_seq_cst);
       }
       [cb waitUntilCompleted]; double t2 = now_ms(); stat[6] += t2 - t1; stat[7] += (cb.GPUEndTime - cb.GPUStartTime) * 1e3; if (cb.error || *(uint32_t*)lost.p()) { error = cb.error ? cb.error.localizedDescription.UTF8String : "the GPU gave up waiting"; return 1; }
+      if (prof) { NSData* q = [marks resolveCounterRange:NSMakeRange(0, stages.size() * 2)]; auto* s = (const MTLCounterResultTimestamp*)q.bytes; for (size_t i = 0; i < stages.size(); i++) spent[stages[i]] += (s[2 * i + 1].timestamp - s[2 * i].timestamp) / 1e6; }
       { const u16* z = (u16*)logits.p(); for (int t = 0; t < T; t++) for (int k = 0; k < 64; k++) if (!std::isfinite(f32(z[size_t(t) * 248320 + k * 3880]))) { error = "NaN in the output"; return 1; } }
       return 0;
     }
@@ -217,6 +221,8 @@ int core_ready(Core* c, const int* eyes, int neyes) {
     for (auto p : {c->p_pick}) if (p && p.maxTotalThreadsPerThreadgroup < 1024) c->error += "att_pick: fewer than 1024 threads\n"; return c->error.empty() ? 0 : 1;
   }
 }
+void core_prof(Core* c, int on) { c->prof = on; c->spent.clear(); }
+const char* core_spent(Core* c) { static str s; s.clear(); std::vector<std::pair<double, str>> v; for (auto& q : c->spent) v.push_back({q.second, q.first}); std::sort(v.rbegin(), v.rend()); for (auto& q : v) s += std::to_string(q.first) + " " + q.second + "\n"; return s.c_str(); }
 // the state: where to copy from and to
 void* core_part(Core* c, const char* what, int i) {
   str w(what); Layer& l = c->layer[i < 0 ? 0 : i]; Arg a{}; if (w == "S") a = l.S; else if (w == "conv") a = l.hist.at(size_t(c->ring - 3) * H * 2); else if (w == "K") a = l.K; else if (w == "V") a = l.V; else if (w == "IK") a = l.IK; else if (w == "BK") a = l.BK; else if (w == "ple") a = c->phist.at(size_t(c->pring - 9) * H * 2);
