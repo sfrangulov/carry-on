@@ -21,12 +21,16 @@ class Core:
     def __init__(self, engine):
         self.e, self.l = engine, build(); pool = engine.pool; self.c = C.c_void_p(self.l.core_new(open(f"{HERE}/core/core.metal").read().encode(), f"{os.path.dirname(mx.__file__)}/lib/mlx.metallib".encode())); self.check()
         block = np.array(engine.dense, copy=False); off = (C.c_size_t * len(engine.offsets))(*engine.offsets); self.l.core_memory(self.c, "\n".join(engine.names).encode(), ptr(block), C.c_size_t(block.nbytes), off)
-        self.stat = np.zeros(11, np.float64); mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
-        self.l.core_pool(self.c, pool.n, mem, size, ptr(pool.where), ptr(pool.owner), ptr(pool.stamp), ptr(pool.clock), ptr(pool.use), (C.c_int * 40)(*pool.fd), ptr(self.stat), 6)
+        self.stat = np.zeros(11, np.float64); self.pool(pool, 6)
+        p = self.table = engine.layers[1].ple.ple_embedding; t = p.ngram_embedding; self.keys = [np.array(x, np.int64) for x in (p.layer_multipliers, p.ngram_heads_vocab_sizes, p.ngram_heads_offsets)]; assert t._interleaved.shape[1] == 72
+        self.l.core_tables(self.c, ptr(t._interleaved), *(ptr(m) for m in engine.embed._m), *(ptr(k) for k in self.keys), C.c_int64(p.eos_token_id))
         self.head = getattr(engine, "head", None)
         if self.head: names, offs, b = self.head[1], self.head[2], np.array(self.head[0], copy=False); self.l.core_memory(self.c, "\n".join(names).encode(), ptr(b), C.c_size_t(b.nbytes), (C.c_size_t * len(offs))(*offs))
         self.l.core_ready(self.c); self.check(); self.home(engine.home); self.V = engine.cfg.vocab_size
     def home(self, d, invite=4.0): a = np.broadcast_to(np.float32(d), 40).copy(); self.l.core_home(self.c, ptr(a), C.c_float(invite))
+    def pool(self, pool, threads=0):
+        mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
+        self.l.core_pool(self.c, pool.n, mem, size, ptr(pool.where), ptr(pool.owner), ptr(pool.stamp), ptr(pool.clock), ptr(pool.use), (C.c_int * 40)(*pool.fd), ptr(self.stat), threads)
     def ease(self, e): a = np.zeros(8, np.float32); a[:len(e)] = e; self.l.core_ease(self.c, ptr(a))
     def close(self): self.l.core_free(self.c); self.c = None
     def check(self):
@@ -36,27 +40,20 @@ class Core:
         p = self.l.core_part(self.c, what.encode(), i); return np.ctypeslib.as_array(C.cast(C.c_void_p(p), C.POINTER(C.c_uint8)), (int(np.prod(shape)) * np.dtype(kind).itemsize,)).view(kind).reshape(shape)
     def begin(self, state, length, room=4096):
         """Take over the state that reading left behind."""
-        self.l.core_begin(self.c, length, length + room); self.length = length; cap = self.cap = self.l.core_room(self.c)
+        self.past = np.array(state[1][3])[0].tolist(); self.l.core_begin(self.c, length, length + room, (C.c_int64 * 2)(*self.past[-2:])); self.length = length; cap = self.cap = self.l.core_room(self.c)
         for i, c in enumerate(state):
             if i % 4 != 3:
                 self.view("conv", (3, 8192), i=i)[:] = half(c[0])[0]; self.view("S", (32, 128, 128), np.float32, i)[:] = np.array(c[1].astype(mx.float32))[0]
-                if i == 1: self.view("ple", (9, 8192))[:] = half(c[2])[0]; self.past = np.array(c[3])[0].tolist()
+                if i == 1: self.view("ple", (9, 8192))[:] = half(c[2])[0]
             else:
                 k, v, ik, _, bk, _ = c.state; self.view("K", (2, cap, 256), i=i)[:, :length] = half(k)[0]; self.view("V", (2, cap, 256), i=i)[:, :length] = half(v)[0]; self.view("IK", (cap, 128), i=i)[:length] = half(ik)[0]
                 self.view("BK", (cap // 4, 128), i=i)[:length // 4] = half(bk).reshape(-1, 128)[:length // 4]
         self.keep = 0
-    def rows(self, ids):
-        """Token embeddings and the rows of the n-gram table."""
-        p = self.e.layers[1].ple.ple_embedding; eos = p.eos_token_id; t = self.past[-2:] + list(ids); n = len(ids); a, b, c = np.array(t[2:]), np.array(t[1:-1]), np.array(t[:-2]); c = np.where(b == eos, eos, c)
-        if not hasattr(self, "mult"): self.mult, self.size, self.at = (np.array(x) for x in (p.layer_multipliers, p.ngram_heads_vocab_sizes, p.ngram_heads_offsets))
-        m = self.mult; two = a * m[0] ^ b * m[1]; three = two ^ c * m[2]; i = np.concatenate([two[:, None] % self.size[:8], three[:, None] % self.size[8:]], axis=1) + self.at
-        w, s, b = p.ngram_embedding._read_rows(i.reshape(-1)); wide = lambda x: (x.astype(np.uint32) << 16).view(np.float32)   # the table on the disk is in bfloat16
-        return plain(*(m[ids] for m in self.e.embed._m)), plain(w, wide(s), wide(b)).reshape(n, 2048)
     def step(self, ids, keep=None):
         """One pass; keep: how many tokens of the pass before stay."""
-        keep = self.keep if keep is None else keep; self.past = (self.past + self.last[:keep])[-2:] if keep else self.past; self.length += keep; n = len(ids); emb, ng = self.rows(ids)
+        keep = self.keep if keep is None else keep; self.past = (self.past + self.last[:keep])[-2:] if keep else self.past; self.length += keep; n = len(ids)
         if self.length + n > self.cap: self.l.core_grow(self.c, self.length + n + 4096); self.cap = self.l.core_room(self.c)
-        if self.l.core_step(self.c, ptr(emb), ptr(ng), n, keep): self.check()
+        if self.l.core_step(self.c, (C.c_int * n)(*ids), n, keep): self.check()
         self.last = list(ids); self.keep = n; return self.view("logits", (n, self.V))
     def embed(self, ids): return plain(*(m[ids] for m in self.e.embed._m))
     def past_of_head(self, streams, follow):
@@ -66,13 +63,13 @@ class Core:
     def guess(self, new, most, sure=0.0):
         """new: the tokens that the last pass has settled. Up to `most` tokens that may follow, while the head believes in all of them together more than `sure`."""
         p, out, all_ = C.c_float(), [], 1.0
-        emb = self.embed(np.array(new)); g = self.l.core_guess(self.c, ptr(emb), len(new), int(most > 0), C.byref(p))   # emb: a name of its own, or the memory is gone before the call
+        g = self.l.core_guess(self.c, (C.c_int * len(new))(*new), len(new), int(most > 0), C.byref(p))
         while g >= 0:
             all_ *= p.value
             if all_ < sure: break
             out.append(g)
             if len(out) >= most: break
-            emb = self.embed(np.array([g])); g = self.l.core_guess(self.c, ptr(emb), 0, 1, C.byref(p))
+            g = self.l.core_guess(self.c, C.byref(C.c_int(g)), 0, 1, C.byref(p))
         if g == -2: self.check()
         return out, all_
     def end(self, state, keep=None):

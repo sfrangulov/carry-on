@@ -7,7 +7,7 @@ using namespace metal;
 #endif
 constant thread_scope SYS = static_cast<thread_scope>(__METAL_MEMORY_SCOPE_SYSTEM__);
 typedef half bf; typedef half4 bf4;   // the M2 has no bfloat in hardware; every number of the model fits half
-struct Pass { uint T, L, prev, cap, b0, peek, pad1, pad2; };   // tokens in the block, tokens in the state, tokens kept of the last block, room, first block to pool, a run ahead that must leave no trace
+struct Pass { uint T, L, prev, cap, b0, peek, ring, pring; };   // tokens in the block, tokens in the state, tokens kept of the last block, room, first block to pool, a run ahead that must leave no trace, where the new rows of the two histories begin
 constant float EPS = 1e-6f;
 inline float sig(float x) { return 1.0f / (1.0f + exp(-x)); }
 inline float4 silu(float4 x) { return x / (1.0f + exp(-x)); }
@@ -85,10 +85,10 @@ kernel void mul_many(device const uint* w [[buffer(0)]], device const bf* sc [[b
 }
 
 // ---- recurrent layer
-// causal convolution over the last 4 tokens, silu, and unit length for q and k. hist: 3 rows kept + T new ones; groups 0-15 q, 16-31 k, 32-63 v
-kernel void rec_prep(device const bf* hist [[buffer(0)]], device const bf* w [[buffer(1)]], device bf* out [[buffer(2)]], uint2 g [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]]) {
+// causal convolution over the last 4 tokens, silu, and unit length for q and k. raw: T new rows, they go into the history too; groups 0-15 q, 16-31 k, 32-63 v
+kernel void rec_prep(device bf* hist [[buffer(0)]], device const bf* raw [[buffer(1)]], device const bf* w [[buffer(2)]], device bf* out [[buffer(3)]], constant Pass& P [[buffer(4)]], uint2 g [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]]) {
   uint j = g.x * 128 + l * 4; float4 a = 0; device const bf4* u = (device const bf4*)(w + j * 4);
-  for (uint m = 0; m < 4; m++) a += float4(((device const bf4*)(hist + (g.y + m) * 8192 + j))[0]) * float4(u[0][m], u[1][m], u[2][m], u[3][m]);
+  for (uint m = 0; m < 4; m++) { int i = int(g.y + m) - 3; bf4 x = i < 0 ? ((device const bf4*)(hist + (int(P.ring) + i) * 8192 + j))[0] : ((device const bf4*)(raw + i * 8192 + j))[0]; a += float4(x) * float4(u[0][m], u[1][m], u[2][m], u[3][m]); if (m == 3) ((device bf4*)(hist + (P.ring + g.y) * 8192 + j))[0] = x; }
   a = silu(a); if (g.x < 32) { a *= rsqrt(simd_sum(dot(a, a)) + EPS); if (g.x < 16) a *= rsqrt(128.0f); }
   ((device bf4*)(out + g.y * 8192 + j))[0] = bf4(a);
 }
@@ -192,18 +192,18 @@ kernel void exp_out(device const uint* w [[buffer(0)]], device const bf* s [[buf
   acc = simd_sum(acc); if (l == 0) ((device bf4*)(out + t * 2048 + row))[0] = bf4(acc);
 }
 
-// ---- the n-gram table: gate per stream, then a sparse convolution over the last tokens. hist: 9 rows kept + T new
+// ---- the n-gram table: gate per stream, then a sparse convolution over the last tokens
 kernel void ple_gate(device const bf* h [[buffer(0)]], device const bf* key [[buffer(1)]], device const bf* val [[buffer(2)]], device const bf* kw [[buffer(3)]], device const bf* qw [[buffer(4)]], device const bf* cw [[buffer(5)]],
-                     device bf* gv [[buffer(6)]], device bf* hist [[buffer(7)]], uint2 g [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]], uint sl [[thread_index_in_simdgroup]]) {
+                     device bf* gv [[buffer(6)]], device bf* hist [[buffer(7)]], constant Pass& P [[buffer(8)]], uint2 g [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]], uint sl [[thread_index_in_simdgroup]]) {
   threadgroup float4 part[8]; uint s = g.x * 2048 + l * 8, at = g.y * 8192 + s; float4 k[2], q[2], v[2]; float a = 0, b = 0, c = 0, d = 0;
   for (uint i = 0; i < 2; i++) { k[i] = float4(((device const bf4*)(key + at))[i]); q[i] = float4(((device const bf4*)(h + at))[i]); v[i] = float4(((device const bf4*)(val + g.y * 2048 + l * 8))[i]);
     a += dot(k[i], k[i]); b += dot(q[i], q[i]); d += dot(v[i], v[i]); k[i] *= 1 + float4(((device const bf4*)(kw + s))[i]); q[i] *= 1 + float4(((device const bf4*)(qw + s))[i]); c += dot(k[i], q[i]); }
   float4 e = simd_sum(float4(a, b, c, d)); if (sl == 0) part[sg] = e; threadgroup_barrier(mem_flags::mem_threadgroup); e = 0; for (uint i = 0; i < 8; i++) e += part[i];
   float z = e.z * rsqrt(e.x / 2048 + EPS) * rsqrt(e.y / 2048 + EPS) / sqrt(2048.0f), m = sig(sign(z) * sqrt(max(abs(z), 1e-6f))), r = rsqrt(e.w * m * m / 2048 + EPS) * m;
-  for (uint i = 0; i < 2; i++) { ((device bf4*)(gv + at))[i] = bf4(v[i] * m); ((device bf4*)(hist + 9 * 8192 + at))[i] = bf4(v[i] * r * (1 + float4(((device const bf4*)(cw + s))[i]))); }
+  for (uint i = 0; i < 2; i++) { ((device bf4*)(gv + at))[i] = bf4(v[i] * m); ((device bf4*)(hist + P.pring * 8192 + at))[i] = bf4(v[i] * r * (1 + float4(((device const bf4*)(cw + s))[i]))); }
 }
-kernel void ple_add(device bf* h [[buffer(0)]], device const bf* gv [[buffer(1)]], device const bf* hist [[buffer(2)]], device const bf* w [[buffer(3)]], uint2 p [[thread_position_in_grid]]) {
-  float a = 0; for (uint m = 0; m < 4; m++) a += float(hist[(p.y + 3 * m) * 8192 + p.x]) * float(w[p.x * 4 + m]); uint i = p.y * 8192 + p.x; h[i] = bf(float(h[i]) + float(bf(float(gv[i]) + silu(a))));
+kernel void ple_add(device bf* h [[buffer(0)]], device const bf* gv [[buffer(1)]], device const bf* hist [[buffer(2)]], device const bf* w [[buffer(3)]], constant Pass& P [[buffer(4)]], uint2 p [[thread_position_in_grid]]) {
+  float a = 0; for (uint m = 0; m < 4; m++) a += float(hist[(P.pring - 9 + p.y + 3 * m) * 8192 + p.x]) * float(w[p.x * 4 + m]); uint i = p.y * 8192 + p.x; h[i] = bf(float(h[i]) + float(bf(float(gv[i]) + silu(a))));
 }
 
 // ---- the look-ahead head: the streams after the last layer under one common norm, the embedding of the token that follows under its own

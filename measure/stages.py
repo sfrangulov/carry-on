@@ -5,7 +5,7 @@ from transformers import AutoTokenizer
 e = dream.Engine(gb=3); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read() * 40); n = 200; st = e.fresh(); e.read(ids[:n], st); c = core.Core(e); all_ = {}
 Ts = [int(x) for x in sys.argv[1:]] or [1, 4]; N = 12
 for T in Ts:
-    c.begin(st, n); c.step(ids[n:n + T]); c.l.core_prof(c.c, 1)
+    c.begin(st, n); c.step(ids[n:n + T]); c.l.core_ahead(c.c, 0); c.l.core_prof(c.c, 1)
     for j in range(1, N + 1): c.step(ids[n + j * T:n + (j + 1) * T])
     for line in c.l.core_spent(c.c).decode().splitlines(): ms, name = line.split(" ", 1); all_.setdefault(name, {})[T] = float(ms) / N
     c.l.core_prof(c.c, 0)

@@ -9,9 +9,9 @@ def watch(o, name, key=None):
     def g(*a, **k): t = time.perf_counter(); r = f(*a, **k); spent[key or name] += time.perf_counter() - t; return r
     setattr(o, name, g)
 g = e.write(ids[-4:], st, len(ids) - 4, int(sys.argv[2]), (), ids[:-4]); next(g); c = e.core
-for n in ("rows", "step", "guess", "embed"): watch(c, n)
+for n in ("step", "guess"): watch(c, n)
 lib = c.l
 class Lib:
     def __getattr__(s, n): return getattr(lib, n)
 c.l = Lib(); c.l.core_step = lib.core_step; c.l.core_guess = lib.core_guess; watch(c.l, "core_step"); watch(c.l, "core_guess"); watch(dream, "pick"); watch(dream, "real"); c.stat[:] = 0; t = time.perf_counter(); n = len(list(g)); w = time.perf_counter() - t; p = e.passes; q = dict(zip(c.STAT, c.stat)); ms = lambda x: 1000 * x / p
-print(f"{n / w:.1f} tok/s, {n / p:.2f} tokens a pass, {ms(w):.1f} ms a pass: main step {ms(spent['core_step']):.1f} (encode {q['encode_ms'] / p:.2f}, run {q['run_ms'] / p:.1f}, of it GPU busy or spinning {q['gpu_ms'] / p:.1f}, waits for the SSD {q['wait_ms'] / p:.1f}) | rows of the tables {ms(spent['rows']):.2f} | head {ms(spent['core_guess']):.2f} (GPU {q['head_ms'] / p:.2f}), its embeddings {ms(spent['embed']):.2f} | picking {ms(spent['pick']):.2f} + {ms(spent['real']):.2f} | the rest {ms(w - spent['step'] - spent['guess'] - spent['pick'] - spent['real']):.2f}")
+print(f"{n / w:.1f} tok/s, {n / p:.2f} tokens a pass, {ms(w):.1f} ms a pass: main step {ms(spent['core_step']):.1f} (encode {q['encode_ms'] / p:.2f}, run {q['run_ms'] / p:.1f}, of it GPU busy or spinning {q['gpu_ms'] / p:.1f}, waits for the SSD {q['wait_ms'] / p:.1f}) | head {ms(spent['core_guess']):.2f} (GPU {q['head_ms'] / p:.2f}) | picking {ms(spent['pick']):.2f} + {ms(spent['real']):.2f} | the rest {ms(w - spent['step'] - spent['guess'] - spent['pick'] - spent['real']):.2f}")

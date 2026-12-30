@@ -15,10 +15,10 @@
 #include <sys/uio.h>
 #include <unistd.h>
 typedef std::string str; typedef uint16_t u16;
-enum { LAYERS = 40, EXPERTS = 256, D = 2048, H = 8192, TM = 8, RING = 40, BUDGET = 512 }; const uint32_t NOBODY = 0xffffffff;
+enum { LAYERS = 40, EXPERTS = 256, D = 2048, H = 8192, TM = 8, RING = 40, BUDGET = 512, DEEP = 4 }; const uint32_t NOBODY = 0xffffffff;
 struct Arg { id<MTLBuffer> b; size_t o; Arg at(size_t n) const { return {b, o + n}; } char* p() const { return (char*)b.contents + o; } };
 struct Mat { Arg w, s, b; int K, N, bits; };
-struct Pass { uint32_t T, L, prev, cap, b0, peek, pad[2]; };
+struct Pass { uint32_t T, L, prev, cap, b0, peek, ring, pring; };
 struct Hc { Arg norm; Mat down, up, inj; };
 struct Layer {
   Hc a, m; Mat gate, sg, sgate, sup, sdown;                         // both hyper-connections, router, shared expert
@@ -33,12 +33,12 @@ struct Core {
   id<MTLDevice> dev; id<MTLCommandQueue> queue; id<MTLLibrary> own, mlx; std::unordered_map<str, id<MTLComputePipelineState>> pipes; std::unordered_map<str, Arg> weights; str error;
   Layer layer[LAYERS]; Mat head; Hc mixer; Arg pool[9]; size_t cap = 0; uint32_t L = 0, kept = 0, ring = 3, pring = 9; int par = 0; uint64_t serial = 0;
   Arg h, n, d, inj, x, branch, rl, a, a1, sgv, z, bigq, IQ, score, list, atto, hidden, logits, key, val, ngram, gv, phist, tokens, attz;
-  struct Way { Arg h, x, inj, rl; } real, draft;   // what a layer's result still needs, and its double for the run ahead
-  Arg frouter, fready, lost, orouter, slots, share, fanswer, fpeek, opeek, slots2, share2, args; std::vector<MTLSize> plan[LAYERS]; int planning = -1; bool ahead = true;
+  struct Way { Arg h, x, inj, rl, a1, sgv; } real, draft;   // what a layer's result still needs, and its double for the run ahead
+  Arg ftable, frouter, fready, lost, orouter, slots, share, fanswer, fpeek, opeek, slots2, share2, args; std::vector<MTLSize> plan[LAYERS * DEEP]; int planning = -1, deep = 2;   // deep: how many layers a run ahead may go
   Mat pkey, pval; Arg pconv, pnk, pnq, pnc; 
   // pool
-  int nslots; int32_t *where, *owner; int64_t *stamp, *clock; int fds[LAYERS]; std::atomic<int>* pending; size_t bytes[9], expert = 0; double* stat;
-  struct Job { int layer, e, slot; }; std::deque<Job> jobs; int urgent = 0; std::mutex mu; std::condition_variable cv; std::vector<std::thread> threads; bool stop = false; std::atomic<int> bad{0};
+  int nslots; int32_t *where, *owner; int64_t *stamp, *clock; int fds[LAYERS]; std::atomic<int>* pending = nullptr; size_t bytes[9], expert = 0; double* stat;
+  struct Job { int layer, e, slot; int64_t when; }; std::deque<Job> jobs; std::mutex mu; std::condition_variable cv; std::vector<std::thread> threads; bool stop = false; std::atomic<int> bad{0};
   std::vector<std::pair<float, int>> order; float* use_;
 
   id<MTLComputePipelineState> pipe(const str& name, id<MTLLibrary> lib, const str& fn, MTLFunctionConstantValues* c = nil) {
@@ -55,6 +55,9 @@ struct Core {
   }
 
   // ---- encoding
+  Arg passes, raw; bool later = false;   // later: the numbers of the pass are not known yet, the kernels look them up in `passes`
+  Arg pass_at(uint32_t peek) { return passes.at((par * 4 + peek) * 256); }
+  void numbers(const Pass& P, int i) { if (later) { Arg a = pass_at(P.peek); [enc setBuffer:a.b offset:a.o atIndex:i]; } else [enc setBytes:&P length:sizeof P atIndex:i]; }
   id<MTLComputeCommandEncoder> enc; id<MTLComputePipelineState> last;
   // with `prof` every stage becomes an encoder of its own with time stamps: slower as a whole, but it shows the shares
   bool prof = false; id<MTLFence> order_; id<MTLCommandBuffer> pcb; id<MTLCounterSampleBuffer> marks; std::vector<str> stages; std::unordered_map<str, double> spent; std::unordered_map<void*, str> names;
@@ -81,49 +84,50 @@ struct Core {
   id<MTLComputePipelineState> P(const char* fn) { return pipe(fn, own, fn); }
   id<MTLComputePipelineState> p_hc[2], p_mul[2][5], p_few4, p_few8, p_mix, p_one, p_in, p_out, p_pub, p_hold, p_prep, p_scan, p_rout, p_aprep, p_ablk, p_pick, p_att, p_pg, p_pa;
   void few(const Mat& m, Arg x, Arg y, int T) { use(m.bits == 8 ? p_few8 : p_few4); bind({m.w, m.s, m.b, x, y}); val32(m.N, 5); go(m.N, T, 1, 256); }
-  void mix(const Hc& c, Arg dn, Arg normed, Arg out, const Pass& P) { use(p_mix); bind({c.up.w, c.up.s, c.up.b, dn, normed, out}); [enc setBytes:&P length:sizeof P atIndex:6]; go(512, 1, 1, 128); }
+  void mix(const Hc& c, Arg dn, Arg normed, Arg out, const Pass& P) { use(p_mix); bind({c.up.w, c.up.s, c.up.b, dn, normed, out}); numbers(P, 6); go(512, 1, 1, 128); }
   void publish(Arg from, Arg to, Arg flag, uint32_t v, uint32_t n) { use(p_pub); bind({from, to, flag}); val32(v, 3); val32(n, 4); go(1, 1, 1, 256); }
 
   // attention or recurrent part and router of a layer; before it: hc_in has left the layer's normed state in n
   void front(Layer& l, const Way& w, const Pass& P) {
-    int T = P.T, o = 1 - par; auto pass = [&](int at) { [enc setBytes:&P length:sizeof P atIndex:at]; };
+    int T = P.T, o = 1 - par; auto pass = [&](int at) { numbers(P, at); };
     bar(); mul(l.a.down, n, d, T); few(l.a.inj, n, w.inj, T);
     bar(); mix(l.a, d, n, w.x, P);
     bar();
     if (l.lin) {
-      Arg hist = l.hist.at(size_t(ring - 3) * H * 2); mul(l.qkv, w.x, hist.at(3 * H * 2), T); mul(l.z, w.x, z, T); mul(l.beta, w.x, l.b2[par], T); mul(l.alpha, w.x, l.a2[par], T);
-      bar(); use(p_prep); bind({hist, l.conv, l.y2[par]}); go(64, T, 1, 32);
+      mul(l.qkv, w.x, raw, T); mul(l.z, w.x, z, T); mul(l.beta, w.x, l.b2[par], T); mul(l.alpha, w.x, l.a2[par], T);
+      bar(); use(p_prep); bind({l.hist, raw, l.conv, l.y2[par]}); pass(4); go(64, T, 1, 32);
       bar(); use(p_scan); bind({l.S, l.y2[o], l.a2[o], l.b2[o], l.y2[par], l.a2[par], l.b2[par], l.A, l.dt, atto}); pass(10); go(1, 32, 32, 32, 4);
       bar(); use(p_rout); bind({atto, z, l.rnorm}); go(T * 32, 1, 1, 32); bar(); mul(l.out, atto, branch, T);
     } else {
       mul(l.q, w.x, bigq, T); mul(l.k, w.x, z, T); mul(l.v, w.x, z.at(TM * 1024), T); mul(l.ix, w.x, z.at(TM * 2048), T);
       bar(); use(p_aprep); bind({bigq, z, z.at(TM * 1024), z.at(TM * 2048), l.qn, l.kn, l.iqn, attz, l.K, l.V, IQ, l.IK}); pass(12); go(25, T, 1, 32);
       bar(); use(p_ablk); bind({l.IK, l.ikn, l.BK}); pass(3); go(T / 4 + 2, 1, 1, 32);
-      if ((P.L + T) / 4 > BUDGET) { bar(); use(p_pick); bind({IQ, l.BK, score, list}); pass(4); go(T, 1, 1, 1024); }
+      if ((P.L + (later ? 2 * TM : 0) + T) / 4 > BUDGET) { bar(); use(p_pick); bind({IQ, l.BK, score, list}); pass(4); go(T, 1, 1, 1024); }
       bar(); use(p_att); bind({attz, l.K, l.V, list, bigq, atto}); pass(6); go(16, T, 1, 512); bar(); mul(l.o, atto, branch, T);
     }
-    bar(); hc_in(true, w.h, w.inj, w.h, l.m.norm, T); bar(); mul(l.m.down, n, d, T); if (!P.peek) few(l.m.inj, n, w.inj, T); bar(); mix(l.m, d, n, w.x, P); bar(); mul(l.gate, w.x, w.rl, T);
+    bar(); hc_in(true, w.h, w.inj, w.h, l.m.norm, T); bar(); mul(l.m.down, n, d, T); if (P.peek < 2) few(l.m.inj, n, w.inj, T); bar(); mix(l.m, d, n, w.x, P); bar(); mul(l.gate, w.x, w.rl, T);
   }
   void experts(Layer& l, const Arg* pool, const Way& w, Arg sl, Arg sh, int T) {
     use(p_in); bind({pool[0], pool[1], pool[2], pool[3], pool[4], pool[5], w.x, sl, a}); go(32, 8, T, 128); bar();
-    use(p_out); bind({pool[6], pool[7], pool[8], l.sdown.w, l.sdown.s, l.sdown.b, a, a1, sl, sh, sgv, branch}); go(128, T, 1, 128);
+    use(p_out); bind({pool[6], pool[7], pool[8], l.sdown.w, l.sdown.s, l.sdown.b, a, w.a1, sl, sh, w.sgv, branch}); go(128, T, 1, 128);
   }
-  void shared(Layer& l, const Way& w, int T) { use(p_one); bind({l.sg.w, l.sg.s, l.sg.b, l.sup.w, l.sup.s, l.sup.b, w.x, slots, a1}); go(32, 1, T, 128); few(l.sgate, w.x, sgv, T); }
+  void shared(Layer& l, const Way& w, int T) { use(p_one); bind({l.sg.w, l.sg.s, l.sg.b, l.sup.w, l.sup.s, l.sup.b, w.x, slots, w.a1}); go(32, 1, T, 128); few(l.sgate, w.x, w.sgv, T); }
   void wait_for(Arg flag, uint32_t value) { use(p_hold); bind({flag}); val32(value, 1); bind({lost}, 2); go(1, 1, 1, 1); }
   void encode(int T, uint32_t tag) {
-    Pass P = {uint32_t(T), L, kept, uint32_t(cap), L / 4, 0, {}}, Q = P; Q.peek = 1; last = nil; for (auto& p : plan) p.clear(); memset(args.p(), 0, LAYERS * 32 * 12);
-    mul(pkey, ngram, key, T); mul(pval, ngram, val, T);
+    Pass P = {uint32_t(T), L, kept, uint32_t(cap), L / 4, 0, ring, pring}, Q = P; last = nil; for (auto& p : plan) p.clear(); memset(args.p(), 0, LAYERS * DEEP * 32 * 12);
     for (int i = 0; i < LAYERS; i++) {
       Layer& l = layer[i]; if (i) bar();
       if (i == 1) {   // the n-gram table comes in before the attention
-        hc_in(true, h, inj, h, l.a.norm, T); bar(); use(p_pg); bind({h, key, val, pnk, pnq, pnc, gv, phist.at((pring - 9) * H * 2)}); go(4, T, 1, 256); bar();
-        use(p_pa); bind({h, gv, phist.at((pring - 9) * H * 2), pconv}); go(H / 256, T, 1, 256); bar(); hc_in(false, h, inj, h, l.a.norm, T);
+        hc_in(true, h, inj, h, l.a.norm, T); wait_for(ftable, tag); bar(); mul(pkey, ngram, key, T); mul(pval, ngram, val, T); bar(); use(p_pg); bind({h, key, val, pnk, pnq, pnc, gv, phist}); numbers(P, 8); go(4, T, 1, 256); bar();
+        use(p_pa); bind({h, gv, phist, pconv}); numbers(P, 4); go(H / 256, T, 1, 256); bar(); hc_in(false, h, inj, h, l.a.norm, T);
       } else hc_in(i > 0, h, inj, h, l.a.norm, T);
       front(l, real, P); shared(l, real, T);
       bar(); publish(rl, orouter.at(size_t(i) * TM * EXPERTS * 4), frouter, tag + i, T * EXPERTS); bar();
-      if (ahead && i && i + 1 < LAYERS) {   // an expert is on its way from the SSD: meanwhile go on without it, only to learn what the next layer will want
-        wait_for(fanswer, tag + i); bar(); planning = i; experts(l, pool, real, slots2.at(size_t(i) * 64 * 4), share2.at(size_t(i) * 64 * 4), T); bar(); hc_in(true, h, inj, draft.h, layer[i + 1].a.norm, T);
-        front(layer[i + 1], draft, Q); bar(); publish(draft.rl, opeek.at(size_t(i + 1) * TM * EXPERTS * 4), fpeek, tag + i + 1, T * EXPERTS); planning = -1; bar();
+      // An expert is on its way from the SSD: meanwhile go on without it, layer after layer, only to learn what the next ones will want. Nothing of this stays.
+      for (int s = 0; s < deep && i && i + s + 1 < LAYERS; s++) {
+        size_t at = size_t(i * DEEP + s) * 64 * 4; const Way& w = s ? draft : real; Layer &a = layer[i + s], &b = layer[i + s + 1]; wait_for(fanswer.at(s * 4), tag + i); bar(); planning = i * DEEP + s; Q.peek = s + 1 < deep && i + s + 2 < LAYERS ? 1 : 2;   // 2: the last one, nobody asks for its result
+       
+        if (s) { shared(a, w, T); bar(); } experts(a, pool, w, slots2.at(at), share2.at(at), T); bar(); hc_in(true, w.h, w.inj, draft.h, b.a.norm, T); front(b, draft, Q); bar(); publish(draft.rl, opeek.at(size_t(i + s + 1) * TM * EXPERTS * 4), fpeek.at(s * 4), tag + i, T * EXPERTS); planning = -1; bar();
       }
       wait_for(fready, tag + i); bar(); experts(l, pool, real, slots.at(size_t(i) * 64 * 4), share.at(size_t(i) * 64 * 4), T);
     }
@@ -136,7 +140,7 @@ struct Core {
   void enter(Arg from, Arg emb, int T) {   // both inputs normed and melted into four streams
     use(P("head_in")); bind({from, g.nh, emb, g.ne, n, x}); go(T, 1, 1, 256); bar(); mul(g.fh, n, g.four, T * 4); mul(g.fe, x, branch, T); bar(); use(P("head_sum")); bind({g.four, branch, g.w.h}); go(H / 256, T, 1, 256); bar(); hc_in(false, g.w.h, g.w.inj, g.w.h, g.l.a.norm, T);
   }
-  Pass head_pass(int T, uint32_t at) { return {uint32_t(T), at, 0, g.cap, at / 4, 0, {}}; }
+  Pass head_pass(int T, uint32_t at) { return {uint32_t(T), at, 0, g.cap, at / 4, 0, 0, 0}; }
   void remember(Arg from, Arg emb, int T, uint32_t at) {   // tokens that only have to be seen by later ones: keys and values, nothing else
     Pass P = head_pass(T, at); Layer& l = g.l; enter(from, emb, T); bar(); mul(l.a.down, n, d, T); bar(); mix(l.a, d, n, g.w.x, P); bar(); mul(l.k, g.w.x, z, T); mul(l.v, g.w.x, z.at(TM * 1024), T); mul(l.ix, g.w.x, z.at(TM * 2048), T); bar();
     use(p_aprep); bind({bigq, z, z.at(TM * 1024), z.at(TM * 2048), l.qn, l.kn, l.iqn, attz, l.K, l.V, IQ, l.IK}); [enc setBytes:&P length:sizeof P atIndex:12]; go(25, T, 1, 32); bar(); use(p_ablk); bind({l.IK, l.ikn, l.BK}); [enc setBytes:&P length:sizeof P atIndex:3]; go(T / 4 + 2, 1, 1, 32); bar();
@@ -150,9 +154,9 @@ struct Core {
     stat[9] += (cb.GPUEndTime - cb.GPUStartTime) * 1e3; if (cb.error) error = cb.error.localizedDescription.UTF8String; return !cb.error;
   }
   // T > 0: the first T tokens of the last pass stay, emb are the tokens that follow each; with `name` it says what comes next. T = 0: goes on from its own last guess, whose embedding is emb.
-  int guess(const u16* emb, int T, bool name, float* sure) {
+  int guess(const int* ids, int T, bool name, float* sure) {
     @autoreleasepool {
-      if (g.L + g.own + 2 * TM > g.cap) { if (!T) return -1; g.L = 0; } memcpy(g.emb.p(), emb, std::max(T, 1) * D * 2); if (T) g.own = 0; uint32_t at = g.L + g.own;
+      if (g.L + g.own + 2 * TM > g.cap) { if (!T) return -1; g.L = 0; } embed(ids, std::max(T, 1), (__fp16*)g.emb.p()); if (T) g.own = 0; uint32_t at = g.L + g.own;
       if (!run(^{ int k = T - name; if (k > 0) remember(h, g.emb, k, at); if (name) name_next(T ? h.at(size_t(k) * H * 2) : g.w.h, T ? g.emb.at(size_t(k) * D * 2) : g.emb, T ? at + k : at); })) return -2;
       if (T) g.L += T; else g.own++; if (!name) return -1;
       const __fp16* v = (const __fp16*)g.logits.p(); enum { N = 248320, B = 640 }; static float tops[N / B]; float m = -INFINITY; int best = 0; for (int b = 0; b < N / B; b++) { __fp16 t = -INFINITY; const __fp16* q = v + b * B; for (int i = 0; i < B; i++) t = q[i] > t ? q[i] : t; tops[b] = t; if (t > m) { m = t; best = b; } }
@@ -163,19 +167,40 @@ struct Core {
     @autoreleasepool { g.L = g.own = 0; if (!N) return 0; Arg s = make(size_t(N) * H * 2), e = make(size_t(N) * D * 2); memcpy(s.p(), streams, size_t(N) * H * 2); memcpy(e.p(), emb, size_t(N) * D * 2); bool ok = run(^{ for (int i = 0; i < N; i += TM) remember(s.at(size_t(i) * H * 2), e.at(size_t(i) * D * 2), std::min<int>(TM, N - i), i); }); leave(s); leave(e); g.L = N; return ok ? 0 : 1; }
   }
 
+  // ---- the tables on the SSD: a row of embeddings for a token, 16 short rows of the n-gram table for a token and the two before it
+  struct Tables { const uint8_t* rows = nullptr; const uint8_t* ew = nullptr; const __fp16 *es = nullptr, *eb = nullptr; int64_t mult[3], size[16], at[16], eos; } tab; int64_t before[2] = {0, 0}; std::vector<int64_t> last_ids;
+  std::deque<std::pair<int, int64_t>> lines; std::mutex lmu; std::condition_variable lcv; std::atomic<int> left{0}; uint32_t table_tag = 0;
+  void embed(const int* ids, int n, __fp16* out) {
+    #pragma clang fp contract(off)
+    for (int t = 0; t < n; t++) { const uint8_t* w = tab.ew + size_t(ids[t]) * D / 2; const __fp16 *s = tab.es + size_t(ids[t]) * D / 64, *b = tab.eb + size_t(ids[t]) * D / 64; for (int g = 0; g < D / 64; g++) { float S = s[g], B = b[g]; for (int i = 0; i < 32; i++) { uint8_t q = w[g * 32 + i]; float lo = float(q & 15) * S, hi = float(q >> 4) * S; out[t * D + g * 64 + 2 * i] = __fp16(lo + B); out[t * D + g * 64 + 2 * i + 1] = __fp16(hi + B); } } }
+  }
+  void reader() {
+    #pragma clang fp contract(off)
+    for (;;) {
+      std::pair<int, int64_t> j; { std::unique_lock<std::mutex> k(lmu); lcv.wait(k, [&] { return stop || !lines.empty(); }); if (stop) return; j = lines.front(); lines.pop_front(); }
+      const uint8_t* r = tab.rows + size_t(j.second) * 72; __fp16* o = (__fp16*)ngram.p() + size_t(j.first) * 128;   // 128 numbers of 4 bits, two scales and two biases in bfloat16
+      for (int g = 0; g < 2; g++) { uint16_t a, b; memcpy(&a, r + 64 + 2 * g, 2); memcpy(&b, r + 68 + 2 * g, 2); uint32_t x = uint32_t(a) << 16, y = uint32_t(b) << 16; float S, Z; memcpy(&S, &x, 4); memcpy(&Z, &y, 4); for (int i = 0; i < 32; i++) { uint8_t q = r[g * 32 + i]; float lo = float(q & 15) * S, hi = float(q >> 4) * S; o[g * 64 + 2 * i] = __fp16(lo + Z); o[g * 64 + 2 * i + 1] = __fp16(hi + Z); } }
+      if (left.fetch_sub(1) == 1) ((std::atomic<uint32_t>*)ftable.p())->store(table_tag, std::memory_order_seq_cst);
+    }
+  }
+  void look_up(const int* ids, int T, uint32_t tag) {   // the GPU goes on meanwhile and waits for the rows before layer 1
+    int64_t b = before[1], c = before[0]; std::vector<int64_t> at; for (int t = 0; t < T; t++) { int64_t a = ids[t], c1 = b == tab.eos ? tab.eos : c, two = a * tab.mult[0] ^ b * tab.mult[1], three = two ^ c1 * tab.mult[2]; for (int i = 0; i < 16; i++) at.push_back((i < 8 ? two : three) % tab.size[i] + tab.at[i]); c = b; b = a; }
+    table_tag = tag; left = int(at.size()); { std::lock_guard<std::mutex> k(lmu); for (size_t i = 0; i < at.size(); i++) lines.push_back({int(i), at[i]}); } lcv.notify_all();
+  }
+
   // ---- the pool
   void worker() {
     for (;;) {
-      Job j; { std::unique_lock<std::mutex> k(mu); cv.wait(k, [&] { return stop || !jobs.empty(); }); if (stop) return; j = jobs.front(); jobs.pop_front(); if (urgent) urgent--; }
+      Job j; { std::unique_lock<std::mutex> k(mu); cv.wait(k, [&] { return stop || !jobs.empty(); }); if (stop) return; j = jobs.front(); jobs.pop_front(); }
       struct iovec v[9]; for (int k = 0; k < 9; k++) v[k] = {pool[k].p() + size_t(j.slot) * bytes[k], bytes[k]};
       if (preadv(fds[j.layer], v, 9, off_t(j.e) * expert) != ssize_t(expert)) bad = 1; pending[j.slot].store(0, std::memory_order_release);
     }
   }
   float worth(int e) { return use_[e] + .4f * use_[e + LAYERS * EXPERTS] + .05f * use_[e + 2 * LAYERS * EXPERTS]; }   // uses in the last 2, 20 and 200 tokens
-  void bring(int l, const std::vector<int>& miss, bool guest = false) {   // guests: nobody waits for them, they go to the end of the queue and only push out what is worth less
+  void bring(int l, const std::vector<int>& miss, bool guest = false) {   // what is needed sooner goes first; guests: nobody waits for them, they come last and only push out what is worth less
     order.clear(); int64_t safe = *clock - 4; for (int s = 0; s < nslots; s++) if (!pending[s].load(std::memory_order_relaxed) && stamp[s] < safe) { int e = owner[s]; order.push_back({e < 0 ? -1.f : worth(e), s}); }
     std::partial_sort(order.begin(), order.begin() + miss.size(), order.end()); int n = 0; { std::lock_guard<std::mutex> k(mu);
-      for (int e : miss) { if (guest && worth(l * EXPERTS + e) <= invite * order[n].first) continue; int s = order[n++].second; if (owner[s] >= 0) where[owner[s]] = -1; owner[s] = l * EXPERTS + e; where[owner[s]] = s; stamp[s] = *clock; pending[s] = 1; if (guest) jobs.push_back({l, e, s}); else jobs.insert(jobs.begin() + urgent++, {l, e, s}); } }
+      for (int e : miss) { if (guest && worth(l * EXPERTS + e) <= invite * order[n].first) continue; int s = order[n++].second; if (owner[s] >= 0) where[owner[s]] = -1; owner[s] = l * EXPERTS + e; where[owner[s]] = s; stamp[s] = *clock; pending[s] = 1; Job j = {l, e, s, guest ? INT64_MAX : int64_t(serial * 64 + l)}; auto p = jobs.end(); while (p != jobs.begin() && (p - 1)->when > j.when) p--; jobs.insert(p, j); } }
     if (n) cv.notify_all(); stat[guest ? 10 : 1] += n;
   }
   template <class F> bool until(F f) { double t = 0; for (int n = 0; !f(); n++) { if (n > 200) { __asm__ volatile("wfe"); if (n % 4096 == 0) { if (!t) t = now_ms(); else if (now_ms() - t > 30000 || bad) return false; } } } return true; }
@@ -188,48 +213,64 @@ struct Core {
   // An absent one is fetched for the next time if it is worth `invite` times more than the one that would leave for it.
   float slack[LAYERS] = {}, ease[TM] = {1, 1, 1, 1, 1, 1, 1, 1}, invite = 4;   // ease: the slack of each token of the pass times this
   std::vector<int> guests;
-  void choose(int l, int t, const volatile float* z, int* out, float* sh) {
+  void choose(int l, int t, const volatile float* z, int* out, float* sh, bool real) {   // real: not a run ahead, so it counts
     std::pair<float, int> v[EXPERTS]; for (int i = 0; i < EXPERTS; i++) v[i] = {-z[i], i}; std::partial_sort(v, v + 8, v + EXPERTS); float e[8], sum = 0, gone = 0, may = slack[l] * ease[t]; may *= may; for (int j = 0; j < 8; j++) sum += e[j] = std::exp(v[0].first - v[j].first);
     for (int j = 7; j >= 0; j--) {
-      int x = v[j].second, s = where[l * EXPERTS + x]; float p = e[j] / sum; if (sh) for (int k = 0; k < 3; k++) use_[(k * LAYERS + l) * EXPERTS + x] += 1;
-      if (may > 0 && (s < 0 || pending[s].load()) && gone + p * p <= may) { gone += p * p; if (sh) { stat[8]++; if (s < 0) guests.push_back(x); } x = -1; p = 0; }
-      out[j] = x; if (sh) sh[j] = p;
+      int x = v[j].second, s = where[l * EXPERTS + x]; float p = e[j] / sum; if (real) for (int k = 0; k < 3; k++) use_[(k * LAYERS + l) * EXPERTS + x] += 1;
+      if (may > 0 && (s < 0 || pending[s].load()) && gone + p * p <= may) { gone += p * p; if (real) { stat[8]++; if (s < 0) guests.push_back(x); } x = -1; p = 0; }
+      out[j] = x; sh[j] = p;
     }
   }
   bool order_all(int l, const volatile float* z, int T) {
-    std::vector<int> u, miss; wanted.resize(T * 8); guests.clear(); for (int t = 0; t < T; t++) choose(l, t, z + t * EXPERTS, &wanted[t * 8], (float*)share.p() + l * 64 + t * 8);
+    std::vector<int> u, miss; wanted.resize(T * 8); guests.clear(); for (int t = 0; t < T; t++) choose(l, t, z + t * EXPERTS, &wanted[t * 8], (float*)share.p() + l * 64 + t * 8, true);
     u = wanted; uniq(u); ++*clock; stat[0] += u.size(); for (int e : u) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); }
     if (!miss.empty()) bring(l, miss); if (!guests.empty() && invite > 0) { uniq(guests); std::vector<int> g; for (int e : guests) if (where[l * EXPERTS + e] < 0) g.push_back(e); if (!g.empty()) bring(l, g, true); } return here(l);
   }
   bool here(int l) { for (int e : wanted) if (e >= 0 && pending[where[l * EXPERTS + e]].load(std::memory_order_acquire) > 0) return false; return true; }
   void place(int l) { uint32_t* sl = (uint32_t*)slots.p() + l * 64; for (size_t i = 0; i < wanted.size(); i++) sl[i] = wanted[i] < 0 ? NOBODY : where[l * EXPERTS + wanted[i]]; }
-  void look_ahead(int l, const volatile float* z, int T) {   // what the run ahead has named
-    std::vector<int> u(T * 8), miss; for (int k = 0; k < T * EXPERTS; k++) if (!std::isfinite(z[k])) return; for (int t = 0; t < T; t++) choose(l, t, z + t * EXPERTS, &u[t * 8], nullptr); uniq(u); for (int e : u) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); } if (!miss.empty()) { bring(l, miss); stat[3] += miss.size(); }
+  // the run ahead from layer i, stage s: what it needs to go on, with empty chairs for all who are not here, and leave to do so
+  void send(int i, int s, const std::vector<int>& want, const float* sh) {
+    int at = i * DEEP + s; auto& p = plan[at]; uint32_t *arg = (uint32_t*)args.p() + at * 32 * 3, *sl = (uint32_t*)slots2.p() + at * 64; float* s2 = (float*)share2.p() + at * 64;   // the GPU must not look at a slot that the SSD is filling: it would remember old bytes
+    for (size_t k = 0; k < want.size(); k++) { int x = want[k] < 0 ? -1 : where[(i + s) * EXPERTS + want[k]]; bool in = x >= 0 && !pending[x].load(std::memory_order_acquire); sl[k] = in ? x : NOBODY; s2[k] = in ? sh[k] : 0; }
+    for (size_t k = 0; k < p.size(); k++) { arg[3 * k] = uint32_t(p[k].width); arg[3 * k + 1] = uint32_t(p[k].height); arg[3 * k + 2] = uint32_t(p[k].depth); }
   }
-  int step(const u16* emb, const u16* ng, int T, uint32_t keep) {
+  // what a run ahead has named for layer l is ordered; false: numbers that make no sense
+  bool look_ahead(int l, const volatile float* z, int T, std::vector<int>& u, float* sh) {
+    u.resize(T * 8); for (int k = 0; k < T * EXPERTS; k++) if (!std::isfinite(z[k])) return false; for (int t = 0; t < T; t++) choose(l, t, z + t * EXPERTS, &u[t * 8], sh + t * 8, false); std::vector<int> v = u, miss; uniq(v);
+    for (int e : v) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); } if (!miss.empty()) { bring(l, miss); stat[3] += miss.size(); } return true;
+  }
+  // The commands of the next pass are written while the GPU still finishes this one.
+  struct { id<MTLCommandBuffer> cb = nil; int T = 0, par = 0; uint32_t tag = 0; } ready;
+  id<MTLCommandBuffer> write_down(int T, uint32_t tag) { id<MTLCommandBuffer> cb = [queue commandBufferWithUnretainedReferences]; enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]; later = true; encode(T, tag); later = false; [enc endEncoding]; enc = nil; return cb; }
+  int step(const int* ids, int T, uint32_t keep) {
     @autoreleasepool {
       // what is left of the last block: its first `keep` tokens
       L += keep; ring += keep; pring += keep; kept = keep; par = 1 - par; if (L + T > cap) { error = "the state has no room"; return 1; }
       if (ring + TM > RING) { for (auto& l : layer) if (l.lin) memmove(l.hist.p(), l.hist.p() + size_t(ring - 3) * H * 2, 3 * H * 2); ring = 3; }
       if (pring + TM > RING) { memmove(phist.p(), phist.p() + size_t(pring - 9) * H * 2, 9 * H * 2); pring = 9; }
-      for (int t = 0; t < T; t++) for (int s = 0; s < 4; s++) memcpy(h.p() + (t * H + s * D) * 2, emb + t * D, D * 2); memcpy(ngram.p(), ng, T * D * 2);
-      if (fresh) { [home commit]; [home requestResidency]; fresh = false; } uint32_t tag = uint32_t(++serial * 64); double t0 = now_ms(); id<MTLCommandBuffer> cb = [queue commandBufferWithUnretainedReferences]; if (prof) { pcb = cb; stages.clear(); names.clear(); if (!marks) { MTLCounterSampleBufferDescriptor* d = [MTLCounterSampleBufferDescriptor new]; for (id<MTLCounterSet> s in dev.counterSets) if ([s.name isEqualToString:MTLCommonCounterSetTimestamp]) d.counterSet = s; d.sampleCount = 2000; d.storageMode = MTLStorageModeShared; marks = [dev newCounterSampleBufferWithDescriptor:d error:nil]; } open_stage(); }
-      else enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]; encode(T, tag); [enc endEncoding]; enc = nil; [cb commit]; double t1 = now_ms(); stat[5] += t1 - t0;
+      for (uint32_t t = 0; t < keep; t++) { before[0] = before[1]; before[1] = last_ids[t]; } last_ids.assign(ids, ids + T);
+      { __fp16 e[TM * D]; embed(ids, T, e); for (int t = 0; t < T; t++) for (int s = 0; s < 4; s++) memcpy(h.p() + (t * H + s * D) * 2, e + t * D, D * 2); }
+      if (fresh) { [home commit]; [home requestResidency]; fresh = false; } uint32_t tag = uint32_t(++serial * 64); double t0 = now_ms(); look_up(ids, T, tag); id<MTLCommandBuffer> cb = nil; for (uint32_t k = 0; k < 3; k++) { Pass P = {uint32_t(T), L, kept, uint32_t(cap), L / 4, k, ring, pring}; memcpy(pass_at(k).p(), &P, sizeof P); }
+      if (prof) { cb = [queue commandBufferWithUnretainedReferences]; pcb = cb; stages.clear(); names.clear(); if (!marks) { MTLCounterSampleBufferDescriptor* d = [MTLCounterSampleBufferDescriptor new]; for (id<MTLCounterSet> s in dev.counterSets) if ([s.name isEqualToString:MTLCommonCounterSetTimestamp]) d.counterSet = s; d.sampleCount = 2000; d.storageMode = MTLStorageModeShared; marks = [dev newCounterSampleBufferWithDescriptor:d error:nil]; } open_stage(); encode(T, tag); [enc endEncoding]; enc = nil; }
+      else cb = ready.cb && ready.T == T && ready.par == par && ready.tag == tag ? ready.cb : write_down(T, tag); ready.cb = nil; [cb commit]; double t1 = now_ms(); stat[5] += t1 - t0;
       { const float half[3] = {2, 20, 200}; for (int k = 0; k < 3; k++) { float q = std::exp2(-float(std::max(1u, keep)) / half[k]); float* u = use_ + k * LAYERS * EXPERTS; for (int e = 0; e < LAYERS * EXPERTS; e++) u[e] *= q; } }
       auto seq = [](Arg f) { return (std::atomic<uint32_t>*)f.p(); };
-      int peeked = 0; auto peek = [&](int l) { if (peeked < l && l < LAYERS && seq(fpeek)->load(std::memory_order_acquire) == tag + l) { peeked = l; look_ahead(l, (float*)opeek.p() + size_t(l) * TM * EXPERTS, T); } };
+      int from = -1, seen = 0; std::vector<int> want; float sh[TM * 8]; auto tell = [&](Arg f, int i) { seq(f)->store(tag + i, std::memory_order_seq_cst); };
+      auto follow = [&](bool on) {   // the run ahead from layer `from` has come one layer further
+        if (from < 0 || seen >= deep || from + seen + 1 >= LAYERS || seq(fpeek.at(seen * 4))->load(std::memory_order_acquire) != tag + from) return; int l = from + ++seen;
+        if (look_ahead(l, (float*)opeek.p() + size_t(l) * TM * EXPERTS, T, want, sh) && on && seen < deep && l + 1 < LAYERS) { send(from, seen, want, sh); tell(fanswer.at(seen * 4), from); }
+      };
       for (int i = 0; i < LAYERS; i++) {
-        bool ok = until([&] { peek(i); return seq(frouter)->load(std::memory_order_acquire) == tag + i; });
-        if (ok && order_all(i, (float*)orouter.p() + size_t(i) * TM * EXPERTS, T)) { place(i); seq(fready)->store(tag + i, std::memory_order_seq_cst); seq(fanswer)->store(tag + i, std::memory_order_seq_cst); continue; }
+        bool ok = until([&] { follow(false); return seq(frouter)->load(std::memory_order_acquire) == tag + i; });
+        if (ok && order_all(i, (float*)orouter.p() + size_t(i) * TM * EXPERTS, T)) { place(i); tell(fready, i); for (int s = 0; s < deep; s++) tell(fanswer.at(s * 4), i); continue; }
         if (ok) {
-          double t = now_ms(); stat[2]++; uint32_t* arg = (uint32_t*)args.p() + i * 32 * 3; auto& p = plan[i];
-          if (!p.empty()) { uint32_t* sl = (uint32_t*)slots2.p() + i * 64; float *s2 = (float*)share2.p() + i * 64, *sh = (float*)share.p() + i * 64; // the GPU must not look at a slot that the SSD is filling: it would remember old bytes
-            for (size_t k = 0; k < wanted.size(); k++) { int s = wanted[k] < 0 ? -1 : where[i * EXPERTS + wanted[k]]; bool in = s >= 0 && !pending[s].load(); sl[k] = in ? s : NOBODY; s2[k] = in ? sh[k] : 0; } for (size_t k = 0; k < p.size(); k++) { arg[3 * k] = uint32_t(p[k].width); arg[3 * k + 1] = uint32_t(p[k].height); arg[3 * k + 2] = uint32_t(p[k].depth); } }
-          seq(fanswer)->store(tag + i, std::memory_order_seq_cst); ok = until([&] { peek(i + 1); return here(i); }); for (size_t k = 0; k < p.size() * 3; k++) arg[k] = 0;   // it is here: what is left of the run ahead is not needed
-          place(i); seq(fready)->store(tag + i, std::memory_order_seq_cst); stat[4] += now_ms() - t;
+          double t = now_ms(); stat[2]++; if (deep && i) { from = i; seen = 0; send(i, 0, wanted, (float*)share.p() + i * 64); tell(fanswer, i); }
+          ok = until([&] { if (from == i) follow(true); return here(i); }); memset(args.p() + size_t(i) * DEEP * 32 * 12, 0, DEEP * 32 * 12);   // it is here: what is left of the run ahead is not needed
+          place(i); tell(fready, i); for (int s = 0; s < deep; s++) tell(fanswer.at(s * 4), i); stat[4] += now_ms() - t;
         }
         if (!ok) { *(volatile uint32_t*)lost.p() = 1; [cb waitUntilCompleted]; error = str("layer ") + std::to_string(i) + ": the GPU or the SSD did not answer; " + (cb.error ? cb.error.localizedDescription.UTF8String : ""); return 1; }
       }
+      if (!prof && T < 3) { par = 1 - par; uint32_t next = uint32_t((serial + 1) * 64); ready = {write_down(T, next), T, par, next}; par = 1 - par; }
       [cb waitUntilCompleted]; double t2 = now_ms(); stat[6] += t2 - t1; stat[7] += (cb.GPUEndTime - cb.GPUStartTime) * 1e3; if (cb.error || *(uint32_t*)lost.p()) { error = cb.error ? cb.error.localizedDescription.UTF8String : "the GPU gave up waiting"; return 1; }
       if (prof) { NSData* q = [marks resolveCounterRange:NSMakeRange(0, stages.size() * 2)]; auto* s = (const MTLCounterResultTimestamp*)q.bytes; for (size_t i = 0; i < stages.size(); i++) spent[stages[i]] += (s[2 * i + 1].timestamp - s[2 * i].timestamp) / 1e6; }
       { const __fp16* z = (__fp16*)logits.p(); for (int t = 0; t < T; t++) for (int k = 0; k < 64; k++) if (!std::isfinite(float(z[size_t(t) * 248320 + k * 3880]))) { error = "NaN in the output"; return 1; } }
@@ -238,13 +279,13 @@ struct Core {
   }
   int flush(int keep) {
     @autoreleasepool {
-      L += keep; ring += keep; pring += keep; kept = keep; Pass P = {0, L, kept, uint32_t(cap), L / 4, {}}; id<MTLCommandBuffer> cb = [queue commandBuffer]; enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]; last = nil; use(p_scan);
+      L += keep; ring += keep; pring += keep; kept = keep; Pass P = {0, L, kept, uint32_t(cap), L / 4, 0, ring, pring}; id<MTLCommandBuffer> cb = [queue commandBuffer]; enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]; last = nil; use(p_scan);
       for (auto& l : layer) if (l.lin) { bind({l.S, l.y2[par], l.a2[par], l.b2[par], l.y2[par], l.a2[par], l.b2[par], l.A, l.dt, atto}); [enc setBytes:&P length:sizeof P atIndex:10]; go(1, 32, 32, 32, 4); }
       [enc endEncoding]; enc = nil; [cb commit]; [cb waitUntilCompleted]; kept = 0; if (cb.error) { error = cb.error.localizedDescription.UTF8String; return 1; } return 0;
     }
   }
   void grow(size_t want) {   // room for the attention's state
-    want = (want + 4095) & ~size_t(4095); if (want <= cap) return;
+    want = (want + 4095) & ~size_t(4095); if (want <= cap) return; ready.cb = nil;
     for (auto& l : layer) if (!l.lin) {
       Arg K = make(want * 1024), V = make(want * 1024), IK = make(want * 256), BK = make(want * 64);
       if (cap) for (int k = 0; k < 2; k++) { memcpy(K.p() + k * want * 512, l.K.p() + k * cap * 512, (L + TM) * 512); memcpy(V.p() + k * want * 512, l.V.p() + k * cap * 512, (L + TM) * 512); }
@@ -262,16 +303,21 @@ Core* core_new(const char* source, const char* mlxlib) {
     c->mlx = [c->dev newLibraryWithURL:[NSURL fileURLWithPath:@(mlxlib)] error:&e]; if (!c->mlx) c->error = "no MLX kernels"; return c;
   }
 }
-void core_free(Core* c) { @autoreleasepool { { std::lock_guard<std::mutex> k(c->mu); c->stop = true; } c->cv.notify_all(); for (auto& t : c->threads) t.join(); [c->queue removeResidencySet:c->home]; [c->home endResidency]; [c->home removeAllAllocations]; [c->home commit]; delete[] c->pending; delete c; } }
+void core_free(Core* c) { @autoreleasepool { { std::lock_guard<std::mutex> k(c->mu); c->stop = true; } { std::lock_guard<std::mutex> k(c->lmu); } c->cv.notify_all(); c->lcv.notify_all(); for (auto& t : c->threads) t.join(); [c->queue removeResidencySet:c->home]; [c->home endResidency]; [c->home removeAllAllocations]; [c->home commit]; delete[] c->pending; delete c; } }
 const char* core_error(Core* c) { return c->error.c_str(); }
 void core_memory(Core* c, const char* names, void* p, size_t n, const size_t* offs) {   // one block of memory with many weights: names separated by newlines
   @autoreleasepool { Arg b = c->wrap(p, n); str s(names); size_t at = 0, i = 0; while (at < s.size()) { size_t e = s.find('\n', at); if (e == str::npos) e = s.size(); c->weights[s.substr(at, e - at)] = b.at(offs[i++]); at = e + 1; } }
 }
 void core_pool(Core* c, int slots, void** mem, const size_t* bytes, int32_t* where, int32_t* owner, int64_t* stamp, int64_t* clock, float* use_, const int* fds, double* stat, int threads) {
   @autoreleasepool {
-    c->nslots = slots; for (int i = 0; i < 9; i++) { c->bytes[i] = bytes[i]; c->pool[i] = c->wrap(mem[i], bytes[i] * slots); } for (int i = 0; i < 9; i++) c->expert += bytes[i];
+    c->ready.cb = nil; c->expert = 0; delete[] c->pending; c->nslots = slots; for (int i = 0; i < 9; i++) { c->bytes[i] = bytes[i]; c->pool[i] = c->wrap(mem[i], bytes[i] * slots); } for (int i = 0; i < 9; i++) c->expert += bytes[i];
     c->where = where; c->owner = owner; c->stamp = stamp; c->clock = clock; c->use_ = use_; c->stat = stat; memcpy(c->fds, fds, sizeof c->fds); c->pending = new std::atomic<int>[slots](); for (int i = 0; i < threads; i++) c->threads.emplace_back([c] { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0); c->worker(); });
   }
+}
+// Give the pool's memory back, between two passes; core_pool() puts in another one, with 0 threads
+void core_rest(Core* c) { @autoreleasepool { for (bool busy = true; busy;) { busy = false; for (int s = 0; s < c->nslots; s++) busy |= c->pending[s].load() != 0; if (busy) usleep(200); } c->ready.cb = nil; for (auto& a : c->pool) { c->leave(a); a = {}; } [c->home commit]; } }
+void core_tables(Core* c, const void* rows, const void* ew, const void* es, const void* eb, const int64_t* mult, const int64_t* size, const int64_t* at, int64_t eos) {
+  auto& t = c->tab; t.rows = (const uint8_t*)rows; t.ew = (const uint8_t*)ew; t.es = (const __fp16*)es; t.eb = (const __fp16*)eb; memcpy(t.mult, mult, 24); memcpy(t.size, size, 128); memcpy(t.at, at, 128); t.eos = eos; for (int i = 0; i < 16; i++) c->threads.emplace_back([c] { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0); c->reader(); });
 }
 int core_ready(Core* c) {
   @autoreleasepool {
@@ -294,17 +340,17 @@ int core_ready(Core* c) {
       int k = 0; for (const char* q : {"gate_proj", "up_proj", "down_proj"}) for (const char* t : {".weight", ".scales", ".biases"}) g.pool[k++] = arg(str("mtp.pool.") + q + t);
       l.K = c->make(size_t(g.cap) * 1024); l.V = c->make(size_t(g.cap) * 1024); l.IK = c->make(size_t(g.cap) * 256); l.BK = c->make(size_t(g.cap) * 64); g.emb = c->make(TM * D * 2); g.four = c->make(TM * H * 2); g.hid = c->make(D * 2); g.logits = c->make(248320 * 2); g.slots = c->make(64 * 4); g.share = c->make(64 * 4); g.w = {c->make(TM * H * 2), c->make(TM * D * 2), c->make(TM * 8), c->make(TM * EXPERTS * 2)};
     }
-    size_t R = TM * 2; c->n = c->make(R * H); c->d = c->make(R * 256); c->h = c->make(R * H); c->inj = c->make(R * 4); c->x = c->make(R * D); c->branch = c->make(R * D); c->rl = c->make(R * EXPERTS); c->a = c->make(R * 8 * 512); c->a1 = c->make(R * 512); c->sgv = c->make(R);
+    c->passes = c->make(8 * 256); c->ftable = c->make(4); size_t R = TM * 2; c->raw = c->make(R * H); c->n = c->make(R * H); c->d = c->make(R * 256); c->h = c->make(R * H); c->inj = c->make(R * 4); c->x = c->make(R * D); c->branch = c->make(R * D); c->rl = c->make(R * EXPERTS); c->a = c->make(R * 8 * 512); c->a1 = c->make(R * 512); c->sgv = c->make(R);
     c->z = c->make(R * 4096); c->bigq = c->make(R * H); c->attz = c->make(R * 4096); c->IQ = c->make(R * 512); c->list = c->make(TM * BUDGET * 4); c->atto = c->make(R * 4096); c->hidden = c->make(R * D); c->logits = c->make(R * 248320); c->key = c->make(R * H); c->val = c->make(R * D); c->ngram = c->make(R * D); c->gv = c->make(R * H); c->phist = c->make(size_t(RING) * H * 2);
-    c->frouter = c->make(4); c->fready = c->make(4); c->fanswer = c->make(4); c->fpeek = c->make(4); c->opeek = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots2 = c->make(LAYERS * 64 * 4); c->share2 = c->make(LAYERS * 64 * 4); c->args = c->make(LAYERS * 32 * 12); c->real = {c->h, c->x, c->inj, c->rl}; c->draft = {c->make(R * H), c->make(R * D), c->make(R * 4), c->make(R * EXPERTS)}; c->lost = c->make(4); c->orouter = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots = c->make(LAYERS * 64 * 4); c->share = c->make(LAYERS * 64 * 4);
+    c->frouter = c->make(4); c->fready = c->make(4); c->fanswer = c->make(4); c->fpeek = c->make(4); c->opeek = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots2 = c->make(LAYERS * DEEP * 64 * 4); c->share2 = c->make(LAYERS * DEEP * 64 * 4); c->args = c->make(LAYERS * DEEP * 32 * 12); c->real = {c->h, c->x, c->inj, c->rl, c->a1, c->sgv}; c->draft = {c->make(R * H), c->make(R * D), c->make(R * 4), c->make(R * EXPERTS), c->make(R * 512), c->make(R)}; c->g.w.a1 = c->a1; c->g.w.sgv = c->sgv; c->lost = c->make(4); c->orouter = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots = c->make(LAYERS * 64 * 4); c->share = c->make(LAYERS * 64 * 4);
     for (int a = 0; a < 2; a++) c->p_hc[a] = c->special("hc_in", a, false, 0, false, false); c->p_few4 = c->special("few_rows", false, false, H, false, false); c->p_few8 = c->special("few_rows", false, false, D, true, false); c->p_one = c->special("exp_in", false, false, 0, false, true); c->p_in = c->special("exp_in", false, false, 0, false, false); c->p_mix = c->P("hc_mix"); c->p_out = c->P("exp_out"); c->p_pub = c->P("publish"); c->p_hold = c->P("hold"); c->p_prep = c->P("rec_prep"); c->p_scan = c->P("rec_scan"); c->p_rout = c->P("rec_out"); c->p_aprep = c->P("att_prep"); c->p_ablk = c->P("att_blocks"); c->p_pick = c->P("att_pick"); c->p_att = c->P("att"); c->p_pg = c->P("ple_gate"); c->p_pa = c->P("ple_add");
     for (auto p : {c->p_pick}) if (p && p.maxTotalThreadsPerThreadgroup < 1024) c->error += "att_pick: fewer than 1024 threads\n"; return c->error.empty() ? 0 : 1;
   }
 }
-void core_ahead(Core* c, int on) { c->ahead = on; }
+void core_ahead(Core* c, int deep) { c->deep = std::min<int>(deep, DEEP); c->ready.cb = nil; }
 void core_home(Core* c, const float* d, float invite) { memcpy(c->slack, d, sizeof c->slack); c->invite = invite; }
 void core_ease(Core* c, const float* e) { memcpy(c->ease, e, sizeof c->ease); }
-int core_guess(Core* c, const u16* emb, int T, int name, float* sure) { return c->guess(emb, T, name, sure); }
+int core_guess(Core* c, const int* ids, int T, int name, float* sure) { return c->guess(ids, T, name, sure); }
 int core_past(Core* c, const u16* streams, const u16* emb, int N) { return c->past(streams, emb, N); }
 void core_prof(Core* c, int on) { c->prof = on; c->spent.clear(); }
 const char* core_spent(Core* c) { static str s; s.clear(); std::vector<std::pair<double, str>> v; for (auto& q : c->spent) v.push_back({q.second, q.first}); std::sort(v.rbegin(), v.rend()); for (auto& q : v) s += std::to_string(q.first) + " " + q.second + "\n"; return s.c_str(); }
@@ -313,9 +359,9 @@ void* core_part(Core* c, const char* what, int i) {
   str w(what); Layer& l = c->layer[i < 0 ? 0 : i]; Arg a{}; if (w == "S") a = l.S; else if (w == "conv") a = l.hist.at(size_t(c->ring - 3) * H * 2); else if (w == "K") a = l.K; else if (w == "V") a = l.V; else if (w == "IK") a = l.IK; else if (w == "BK") a = l.BK; else if (w == "ple") a = c->phist.at(size_t(c->pring - 9) * H * 2);
   else if (w == "logits") a = c->logits; else if (w == "hidden") a = c->hidden; else if (w == "h") a = c->h; else if (w == "x") a = c->x; else if (w == "branch") a = c->branch; else if (w == "slots") a = c->slots; else if (w == "orouter") a = c->orouter; else if (w == "share") a = c->share; else return nullptr; return a.p();
 }
-void core_begin(Core* c, int length, int room) { @autoreleasepool { c->L = 0; c->grow(room); c->L = length; c->kept = 0; c->ring = 3; c->pring = 9; } }
+void core_begin(Core* c, int length, int room, const int64_t* before) { @autoreleasepool { c->ready.cb = nil; c->last_ids.clear(); c->before[0] = before[0]; c->before[1] = before[1]; c->L = 0; c->grow(room); c->L = length; c->kept = 0; c->ring = 3; c->pring = 9; } }
 size_t core_room(Core* c) { return c->cap; }
 int core_grow(Core* c, int room) { @autoreleasepool { c->grow(room); return 0; } }
 int core_flush(Core* c, int keep) { return c->flush(keep); }
-int core_step(Core* c, const u16* emb, const u16* ng, int T, int keep) { return c->step(emb, ng, T, keep); }
+int core_step(Core* c, const int* ids, int T, int keep) { return c->step(ids, T, keep); }
 }
