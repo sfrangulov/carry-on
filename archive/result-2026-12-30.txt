@@ -1,0 +1,16 @@
+events 38518 sessions 212 tokens 21836277 days 65
+  context 15884214
+  prose 528625
+  code 5423438
+== last 3 days, draft up to 8
+session only      | prose: 99347 tok, 1.22 tok/pass, drafted right 35% | code: 1995583 tok, 1.72 tok/pass, drafted right 42% | 
++ last 3 days     | prose: 99347 tok, 1.23 tok/pass, drafted right 32% | code: 1995583 tok, 1.74 tok/pass, drafted right 41% | 
++ new (10 days)   | prose: 99347 tok, 1.24 tok/pass, drafted right 30% | code: 1995583 tok, 1.75 tok/pass, drafted right 40% | 
++ old only        | prose: 99347 tok, 1.25 tok/pass, drafted right 28% | code: 1995583 tok, 1.75 tok/pass, drafted right 39% | 
++ old and new     | prose: 99347 tok, 1.26 tok/pass, drafted right 27% | code: 1995583 tok, 1.76 tok/pass, drafted right 39% | 
+== last 3 days, draft up to 16
+session only      | prose: 99347 tok, 1.23 tok/pass, drafted right 32% | code: 1995583 tok, 1.75 tok/pass, drafted right 35% | 
++ last 3 days     | prose: 99347 tok, 1.24 tok/pass, drafted right 30% | code: 1995583 tok, 1.77 tok/pass, drafted right 34% | 
++ new (10 days)   | prose: 99347 tok, 1.25 tok/pass, drafted right 28% | code: 1995583 tok, 1.78 tok/pass, drafted right 33% | 
++ old only        | prose: 99347 tok, 1.26 tok/pass, drafted right 26% | code: 1995583 tok, 1.78 tok/pass, drafted right 33% | 
++ old and new     | prose: 99347 tok, 1.26 tok/pass, drafted right 25% | code: 1995583 tok, 1.79 tok/pass, drafted right 32% | 

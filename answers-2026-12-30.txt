@@ -1,0 +1,10 @@
+state of 12016 tokens is back in 0.02 s
+10 rides in 33.4 s for 6 answers, MLX peak 2.91 GB
+with the document | Сколько субагентов одновременно можно запустить в одной сессии Claude Code, если памяти 4 ГБ или меньше? | 32 | right: 32
+with the document | С какой версии Claude Code режим Auto mode стал режимом по умолчанию? | 2.1.284 | right: 2.1.284
+with the document | Какого числа на тарифах Team и Enterprise по умолчанию включат скиллы с MCP-серверов? | 21 января 2027 года | right: 21 января 2027 года
+without          | Сколько субагентов одновременно можно запустить в одной сессии Claude Code, если памяти 4 ГБ или меньше? | Не знаю. | right: 32
+without          | С какой версии Claude Code режим Auto mode стал режимом по умолчанию? | не знаю | right: 2.1.284
+without          | Какого числа на тарифах Team и Enterprise по умолчанию включат скиллы с MCP-серверов? | не знаю | right: 21 января 2027 года
+       35.43 real         3.48 user         8.17 sys
+          3705891592  peak memory footprint
