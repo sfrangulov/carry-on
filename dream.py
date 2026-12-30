@@ -271,7 +271,7 @@ class Engine:
     QUICK = 0.09   # the setting for `--quick`
     home = float(os.environ.get("HOME_RULE", 0))   # how much of the experts' say may be missing in a layer rather than waited for, see choose() in core.mm; 0: every expert is waited for, bit for bit the model
     dare, sure = int(os.environ.get("DARE", 1)), float(os.environ.get("SURE", .3))   # how many tokens the look-ahead head may propose, and how sure it must be of all of them together
-    trust = int(os.environ.get("TRUST", 3))   # an echo longer than this needs no word of the head
+    trust = int(os.environ.get("TRUST", 99))   # an echo longer than this needs no word of the head; 99: the head always vouches, 32 against 29 tokens a second on edits and code
     def __init__(self, home=HOME, gb=4.0):
         """gb: memory for experts; 0: flexible, from 4 to 8 GB by what the Mac has to spare, less when it runs short."""
         self.flexible = not gb; gb = gb or min(8, max(4, spare() - 2)); mx.set_cache_limit(600_000_000)   # more spare memory makes reading slower, not faster

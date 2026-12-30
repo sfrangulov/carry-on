@@ -85,5 +85,5 @@ class Core:
             else:
                 k, v = (back(self.view(w, (2, cap, 256), i=i)[:, :n]) for w in "KV"); pos = c.index_position_ids; more = mx.arange(pos.shape[-1], n, dtype=pos.dtype); more = mx.broadcast_to(more, (*pos.shape[:-1], n - pos.shape[-1]))
                 bk = self.view("BK", (cap // 4, 128), i=i)[:n // 4]; b0 = c.index_block_keys; b0 = b0 if b0 is None else back(bk).reshape(*b0.shape[:-2], n // 4, 128); c.state = (k, v, back(self.view("IK", (cap, 128), i=i)[:n]), mx.concatenate([pos, more], axis=-1), b0, c.index_block_ratio)
-        mx.eval([c.state for c in state]); return n
+        mx.eval([c.state for c in state]); self.l.core_lean(self.c); return n
 from dream import real

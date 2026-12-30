@@ -360,6 +360,8 @@ void* core_part(Core* c, const char* what, int i) {
   else if (w == "logits") a = c->logits; else if (w == "hidden") a = c->hidden; else if (w == "h") a = c->h; else if (w == "x") a = c->x; else if (w == "branch") a = c->branch; else if (w == "slots") a = c->slots; else if (w == "orouter") a = c->orouter; else if (w == "share") a = c->share; else return nullptr; return a.p();
 }
 void core_begin(Core* c, int length, int room, const int64_t* before) { @autoreleasepool { c->ready.cb = nil; c->last_ids.clear(); c->before[0] = before[0]; c->before[1] = before[1]; c->L = 0; c->grow(room); c->L = length; c->kept = 0; c->ring = 3; c->pring = 9; } }
+// Between answers a long talk (over 16,384 tokens, 330 MB) lies in MLX only
+void core_lean(Core* c) { @autoreleasepool { if (c->cap <= 16384) return; c->ready.cb = nil; for (auto& l : c->layer) if (!l.lin) for (Arg* a : {&l.K, &l.V, &l.IK, &l.BK}) { c->leave(*a); *a = {}; } c->cap = 0; [c->home commit]; } }
 size_t core_room(Core* c) { return c->cap; }
 int core_grow(Core* c, int room) { @autoreleasepool { c->grow(room); return 0; } }
 int core_flush(Core* c, int keep) { return c->flush(keep); }
