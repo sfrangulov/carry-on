@@ -15,7 +15,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 typedef std::string str; typedef uint16_t u16;
-enum { LAYERS = 40, EXPERTS = 256, D = 2048, H = 8192, TM = 8, RING = 40, BUDGET = 512, DEEP = 4, ARGS = 48, LIST = 64 * 8, SHARES = 64 * 8 * 4 }; const uint32_t NOBODY = 0xffffffff;
+enum { LAYERS = 40, EXPERTS = 256, D = 2048, H = 8192, TM = 8, RING = 40, BUDGET = 512, DEEP = 4, ARGS = 48, LIST = 64 * 8, SHARES = 64 * 8 * 4, AWAKE = 3 }; const uint32_t NOBODY = 0xffffffff;
 struct Arg { id<MTLBuffer> b; size_t o; Arg at(size_t n) const { return {b, o + n}; } char* p() const { return (char*)b.contents + o; } };
 struct Mat { Arg w, s, b; int K, N, bits; };
 struct Pass { uint32_t T, L, prev, cap, b0, peek, ring, pring; };
@@ -192,9 +192,13 @@ mul(l.sdown, w.a1, one, T); bind({pool[6], pool[7], pool[8], w.a, todo, w.said})
   }
 
   // ---- the pool
-  void worker() {
+  // To wake a sleeping thread takes 0.2 ms, the SSD itself 0.5: while the core writes, a few readers stay awake (wfe: the processor's core dozes, but at once is back)
+  std::atomic<int> waiting{0}, up{0}; std::atomic<double> busy_till{0};   // jobs in the queue; readers that are awake and free; when to go to sleep
+  void worker(bool light) {
     for (;;) {
-      Job j; { std::unique_lock<std::mutex> k(mu); cv.wait(k, [&] { return stop || !jobs.empty(); }); if (stop) return; j = jobs.front(); jobs.pop_front(); }
+      Job j; bool got = false;
+      if (light) { up++; for (int n = 1; !stop && !(got = waiting.load(std::memory_order_acquire) > 0); n++) { __asm__ volatile("wfe"); if (n % 64 == 0 && now_ms() > busy_till.load(std::memory_order_relaxed)) break; } up--; }
+      { std::unique_lock<std::mutex> k(mu); if (got && jobs.empty()) continue; cv.wait(k, [&] { return stop || !jobs.empty(); }); if (stop) return; j = jobs.front(); jobs.pop_front(); waiting--; }
       struct iovec v[9]; for (int k = 0; k < 9; k++) v[k] = {pool[k].p() + size_t(j.slot) * bytes[k], bytes[k]};
       if (preadv(fds[j.layer], v, 9, off_t(j.e) * expert) != ssize_t(expert)) bad = 1; pending[j.slot].store(0, std::memory_order_release);
     }
@@ -203,8 +207,8 @@ mul(l.sdown, w.a1, one, T); bind({pool[6], pool[7], pool[8], w.a, todo, w.said})
   void bring(int l, const std::vector<int>& miss, bool guest = false) {   // what is needed sooner goes first; guests: nobody waits for them, they come last and only push out what is worth less
     order.clear(); int64_t safe = *clock - 4; for (int s = 0; s < nslots; s++) if (!pending[s].load(std::memory_order_relaxed) && stamp[s] < safe) { int e = owner[s]; order.push_back({e < 0 ? -1.f : worth(e), s}); }
     std::partial_sort(order.begin(), order.begin() + miss.size(), order.end()); int n = 0; { std::lock_guard<std::mutex> k(mu);
-      for (int e : miss) { if (guest && worth(l * EXPERTS + e) <= invite * order[n].first) continue; int s = order[n++].second; if (owner[s] >= 0) where[owner[s]] = -1; owner[s] = l * EXPERTS + e; where[owner[s]] = s; stamp[s] = *clock; pending[s] = 1; Job j = {l, e, s, guest ? INT64_MAX : int64_t(serial * 64 + l)}; auto p = jobs.end(); while (p != jobs.begin() && (p - 1)->when > j.when) p--; jobs.insert(p, j); } }
-    if (n) cv.notify_all(); stat[guest ? 10 : 1] += n;
+      for (int e : miss) { if (guest && worth(l * EXPERTS + e) <= invite * order[n].first) continue; int s = order[n++].second; if (owner[s] >= 0) where[owner[s]] = -1; owner[s] = l * EXPERTS + e; where[owner[s]] = s; stamp[s] = *clock; pending[s] = 1; Job j = {l, e, s, guest ? INT64_MAX : int64_t(serial * 64 + l)}; auto p = jobs.end(); while (p != jobs.begin() && (p - 1)->when > j.when) p--; jobs.insert(p, j); } waiting += n; }
+    for (int k = up.load(); k < n; k++) cv.notify_one(); stat[guest ? 10 : 1] += n;
   }
   template <class F> bool until(F f) { double t = 0; for (int n = 0; !f(); n++) { if (n > 200) { __asm__ volatile("wfe"); if (n % 4096 == 0) { if (!t) t = now_ms(); else if (now_ms() - t > 30000 || bad) return false; } } } return true; }
   void uniq(std::vector<int>& v) { std::sort(v.begin(), v.end()); v.erase(std::unique(v.begin(), v.end()), v.end()); if (!v.empty() && v[0] < 0) v.erase(v.begin()); }   // without the empty chairs
@@ -263,7 +267,7 @@ mul(l.sdown, w.a1, one, T); bind({pool[6], pool[7], pool[8], w.a, todo, w.said})
       if (pring + TM > RING) { memmove(phist.p(), phist.p() + size_t(pring - 9) * H * 2, 9 * H * 2); pring = 9; }
       for (uint32_t t = 0; t < keep; t++) { before[0] = before[1]; before[1] = last_ids[t]; } last_ids.assign(ids, ids + T);
       { __fp16 e[TM * D]; embed(ids, T, e); for (int t = 0; t < T; t++) for (int s = 0; s < 4; s++) memcpy(h.p() + (t * H + s * D) * 2, e + t * D, D * 2); }
-      if (fresh) { [home commit]; [home requestResidency]; fresh = false; } uint32_t tag = uint32_t(++serial * 64); double t0 = now_ms(); look_up(ids, T, tag); id<MTLCommandBuffer> cb = nil; for (uint32_t k = 0; k < 3; k++) { Pass P = {uint32_t(T), L, kept, uint32_t(cap), L / 4, k, ring, pring}; memcpy(pass_at(k).p(), &P, sizeof P); }
+      if (fresh) { [home commit]; [home requestResidency]; fresh = false; } uint32_t tag = uint32_t(++serial * 64); double t0 = now_ms(); busy_till = t0 + 100; look_up(ids, T, tag); id<MTLCommandBuffer> cb = nil; for (uint32_t k = 0; k < 3; k++) { Pass P = {uint32_t(T), L, kept, uint32_t(cap), L / 4, k, ring, pring}; memcpy(pass_at(k).p(), &P, sizeof P); }
       if (prof) { cb = [queue commandBufferWithUnretainedReferences]; pcb = cb; stages.clear(); names.clear(); if (!marks) { MTLCounterSampleBufferDescriptor* d = [MTLCounterSampleBufferDescriptor new]; for (id<MTLCounterSet> s in dev.counterSets) if ([s.name isEqualToString:MTLCommonCounterSetTimestamp]) d.counterSet = s; d.sampleCount = 2000; d.storageMode = MTLStorageModeShared; marks = [dev newCounterSampleBufferWithDescriptor:d error:nil]; } open_stage(); encode(T, tag); [enc endEncoding]; enc = nil; }
       else cb = ready.cb && ready.T == T && ready.par == par && ready.tag == tag ? ready.cb : write_down(T, tag); ready.cb = nil; [cb commit]; double t1 = now_ms(); stat[5] += t1 - t0;
       { const float half[3] = {2, 20, 200}; for (int k = 0; k < 3; k++) { float q = std::exp2(-float(std::max(1u, keep)) / half[k]); float* u = use_ + k * LAYERS * EXPERTS; for (int e = 0; e < LAYERS * EXPERTS; e++) u[e] *= q; } }
@@ -284,7 +288,7 @@ mul(l.sdown, w.a1, one, T); bind({pool[6], pool[7], pool[8], w.a, todo, w.said})
         if (!ok) { *(volatile uint32_t*)lost.p() = 1; [cb waitUntilCompleted]; error = str("layer ") + std::to_string(i) + ": the GPU or the SSD did not answer; " + (cb.error ? cb.error.localizedDescription.UTF8String : ""); return 1; }
       }
       if (!prof && T < 4) { par = 1 - par; uint32_t next = uint32_t((serial + 1) * 64); ready = {write_down(T, next), T, par, next}; par = 1 - par; }
-      [cb waitUntilCompleted]; double t2 = now_ms(); stat[6] += t2 - t1; stat[7] += (cb.GPUEndTime - cb.GPUStartTime) * 1e3; if (cb.error || *(uint32_t*)lost.p()) { error = cb.error ? cb.error.localizedDescription.UTF8String : "the GPU gave up waiting"; return 1; }
+      [cb waitUntilCompleted]; double t2 = now_ms(); busy_till = t2 + 20; stat[6] += t2 - t1; stat[7] += (cb.GPUEndTime - cb.GPUStartTime) * 1e3; if (cb.error || *(uint32_t*)lost.p()) { error = cb.error ? cb.error.localizedDescription.UTF8String : "the GPU gave up waiting"; return 1; }
       if (prof) { NSData* q = [marks resolveCounterRange:NSMakeRange(0, stages.size() * 2)]; auto* s = (const MTLCounterResultTimestamp*)q.bytes; for (size_t i = 0; i < stages.size(); i++) spent[stages[i]] += (s[2 * i + 1].timestamp - s[2 * i].timestamp) / 1e6; }
       { const __fp16* z = (__fp16*)logits.p(); for (int t = 0; t < T; t++) for (int k = 0; k < 64; k++) if (!std::isfinite(float(z[size_t(t) * 248320 + k * 3880]))) { error = "NaN in the output"; return 1; } }
       return 0;
@@ -324,7 +328,7 @@ void core_memory(Core* c, const char* names, void* p, size_t n, const size_t* of
 void core_pool(Core* c, int slots, void** mem, const size_t* bytes, int32_t* where, int32_t* owner, int64_t* stamp, int64_t* clock, float* use_, const int* fds, double* stat, int threads) {
   @autoreleasepool {
     c->ready.cb = nil; c->expert = 0; delete[] c->pending; c->nslots = slots; for (int i = 0; i < 9; i++) { c->bytes[i] = bytes[i]; c->pool[i] = c->wrap(mem[i], bytes[i] * slots); } for (int i = 0; i < 9; i++) c->expert += bytes[i];
-    c->where = where; c->owner = owner; c->stamp = stamp; c->clock = clock; c->use_ = use_; c->stat = stat; memcpy(c->fds, fds, sizeof c->fds); c->pending = new std::atomic<int>[slots](); for (int i = 0; i < threads; i++) c->threads.emplace_back([c] { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0); c->worker(); });
+    c->where = where; c->owner = owner; c->stamp = stamp; c->clock = clock; c->use_ = use_; c->stat = stat; memcpy(c->fds, fds, sizeof c->fds); c->pending = new std::atomic<int>[slots](); for (int i = 0; i < threads; i++) c->threads.emplace_back([c, i] { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); c->worker(i < AWAKE); });
   }
 }
 // Give the pool's memory back, between two passes; core_pool() puts in another one, with 0 threads

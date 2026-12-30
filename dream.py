@@ -272,7 +272,7 @@ def second(l, h): return branch((l.mlp_hyper_connection, l.mlp), h)
 class Engine:
     QUICK = 0.09   # the setting for `--quick`
     home = float(os.environ.get("HOME_RULE", 0))   # how much of the experts' say may be missing in a layer rather than waited for, see choose() in core.mm; 0: every expert is waited for, bit for bit the model
-    dare, sure = int(os.environ.get("DARE", 1)), float(os.environ.get("SURE", .3))   # how many tokens the look-ahead head may propose, and how sure it must be of all of them together
+    dare, sure = int(os.environ.get("DARE", 2)), float(os.environ.get("SURE", .5))   # how many tokens the look-ahead head may propose, and how sure it must be of all of them together
     ahead = int(os.environ["DEPTH"]) if "DEPTH" in os.environ else None   # layers a run ahead may go; None: 1, or 0 where a slow pace leaves time for the SSD (a second layer is 2% quicker for 8% more energy, measure/energy.py)
     trust = int(os.environ.get("TRUST", 99))   # an echo longer than this needs no word of the head; 99: the head always vouches, 32 against 29 tokens a second on edits and code
     def __init__(self, home=HOME, gb=4.0, polite=False):
