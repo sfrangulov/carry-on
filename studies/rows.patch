@@ -1,0 +1,45 @@
+diff --git a/core/core.metal b/core/core.metal
+index 0691e88..cb1a93f 100644
+--- a/core/core.metal
++++ b/core/core.metal
+@@ -69,19 +69,34 @@ kernel void few_rows(device const uint* w [[buffer(0)]], device const bf* sc [[b
+ 
+ // the big products: up to four tokens read the weights together, and the result does not depend on how many do. Four rows a simdgroup, eight weights a step (kernels/mul.mm compares variants)
+ constant uint TT [[function_constant(5)]];
++#ifndef THIN
++#define THIN 0
++#endif
++#if THIN == 0
++typedef float4 thin4; typedef float4 num4;
++#elif THIN == 1
++typedef half4 thin4; typedef half4 num4;
++#elif THIN == 2
++typedef half4 thin4; typedef float4 num4;
++#else
++typedef bf4 thin4; typedef half4 num4;
++#endif
++#ifndef ROWS
++#define ROWS 4   // rows of a matrix that one simdgroup takes: it reads the input once for all of them
++#endif
+ kernel void mul_many(device const uint* w [[buffer(0)]], device const bf* sc [[buffer(1)]], device const bf* bi [[buffer(2)]], device const bf* x [[buffer(3)]], device bf* y [[buffer(4)]], constant uint& K [[buffer(5)]], constant uint& N [[buffer(6)]],
+                      uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
+-  uint row = g * 8 + sg * 4, per = EIGHT ? 2 : 1, words = K / 8 * per, G = K / 64; float4 acc[4]; for (uint t = 0; t < TT; t++) acc[t] = 0;
++  uint row = g * 2 * ROWS + sg * ROWS, per = EIGHT ? 2 : 1, words = K / 8 * per, G = K / 64; float4 acc[4][ROWS / 4]; for (uint t = 0; t < TT; t++) for (uint j = 0; j < ROWS / 4; j++) acc[t][j] = 0;
+   device const uint* W = w + row * words + l * per; device const bf* S = sc + row * G + l / 8; device const bf* B = bi + row * G + l / 8; device const bf4* X = (device const bf4*)x + l * 2;
+   for (uint k = 0; k < K; k += 256) {
+-    float4 u[4], v[4], sum; for (uint t = 0; t < TT; t++) { float4 a = float4(X[t * (K / 4)]), b = float4(X[t * (K / 4) + 1]); sum[t] = dot(a + b, float4(1)); if (EIGHT) { u[t] = a; v[t] = b; } else { u[t] = float4(a.xz, b.xz); v[t] = float4(a.yw, b.yw); } }
+-    for (uint r = 0; r < 4; r++) {
+-      uint q = W[r * words]; float4 a, b; if (EIGHT) { a = float4(as_type<uchar4>(q)); b = float4(as_type<uchar4>(W[r * words + 1])); } else { a = float4(as_type<uchar4>(q & 0x0f0f0f0fu)); b = float4(as_type<uchar4>((q >> 4) & 0x0f0f0f0fu)); }
+-      float s = S[r * G], z = B[r * G]; for (uint t = 0; t < TT; t++) acc[t][r] += s * (dot(a, u[t]) + dot(b, v[t])) + z * sum[t];
++    thin4 u[4], v[4]; float4 sum; for (uint t = 0; t < TT; t++) { thin4 a = thin4(X[t * (K / 4)]), b = thin4(X[t * (K / 4) + 1]); sum[t] = dot(float4(a) + float4(b), float4(1)); if (EIGHT) { u[t] = a; v[t] = b; } else { u[t] = thin4(a.xz, b.xz); v[t] = thin4(a.yw, b.yw); } }
++    for (uint j = 0; j < ROWS / 4; j++) for (uint i = 0; i < 4; i++) {
++      uint r = j * 4 + i, q = W[r * words]; num4 a, b; if (EIGHT) { a = num4(as_type<uchar4>(q)); b = num4(as_type<uchar4>(W[r * words + 1])); } else { a = num4(as_type<uchar4>(q & 0x0f0f0f0fu)); b = num4(as_type<uchar4>((q >> 4) & 0x0f0f0f0fu)); }
++      float s = S[r * G], z = B[r * G]; for (uint t = 0; t < TT; t++) acc[t][j][i] += s * (dot(float4(a), float4(u[t])) + dot(float4(b), float4(v[t]))) + z * sum[t];
+     }
+     W += 32 * per; S += 4; B += 4; X += 64;
+   }
+-  for (uint t = 0; t < TT; t++) { float4 a = simd_sum(acc[t]); if (l == 0) ((device bf4*)(y + t * N + row))[0] = bf4(a); }
++  for (uint t = 0; t < TT; t++) for (uint j = 0; j < ROWS / 4; j++) { float4 a = simd_sum(acc[t][j]); if (l == 0) ((device bf4*)(y + t * N + row))[j] = bf4(a); }
+ }
+ 
+ // ---- recurrent layer

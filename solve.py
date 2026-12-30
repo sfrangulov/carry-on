@@ -18,7 +18,7 @@ def given(task):
     except ValueError: ex = []
     good = []
     for s, w in ex:
-        try: ast.parse(s, mode="eval"); ast.literal_eval(w); good.append((s, w))
+        try: ast.literal_eval(w); good.append((ast.unparse(ast.parse(s, mode="eval")), w))   # without the comments
         except (SyntaxError, ValueError): pass
     return good
 def checks(ask, task, name):
@@ -34,11 +34,12 @@ def checks(ask, task, name):
             if isinstance(a, ast.Compare) and len(a.ops) == 1 and isinstance(a.ops[0], ast.Eq): s, w = ast.unparse(a.left), ast.unparse(a.comparators[0]); lines.append(f"assert _same({s}, {w}), {s + ' must be ' + w!r} + ', got ' + repr({s})")
     return lines
 SAME = "def _same(a, b):\n    return abs(a - b) < 1e-6 if isinstance(a, float) or isinstance(b, float) else a == b\n"
-def solve(ask, task, first=None, tries=4):
+def solve(ask, task, first=None, tries=3):
     """first: an answer that is already there. The story: a line for every try."""
     q = f"Complete this Python function. Answer with the whole function in one code block, no explanations.\n```python\n{task}```"; talk = [{"role": "user", "content": q}]; text = first or ask(talk, False, 0); name = whole(task, text)[1]; tests = checks(ask, task, name); story, best = [], None
     for k in range(tries):
         code = whole(task, text)[0]; said = run(code + "\n\n" + SAME + "\n".join(tests) + "\n"); story.append("ok" if said is None else said.strip().splitlines()[-1][:160]); best = best or code
         if said is None: return code, dict(tests=len(tests), tries=k + 1, story=story)
-        talk = talk[:1] + [{"role": "assistant", "content": f"```python\n{block(text)}\n```"}, {"role": "user", "content": f"I ran it on the examples from the task and it failed:\n```\n{said}\n```\nRead the task again, find the mistake and answer with the whole corrected function in one code block. If an example in the task contradicts its text, follow the text."}]; text = ask(talk, True, k + 1)
+        talk = talk[:1] + [{"role": "assistant", "content": f"```python\n{block(text)}\n```"}, {"role": "user", "content": f"I ran it on the examples from the task and it failed:\n```\n{said}\n```\nRead the task again, find the mistake and answer with the whole corrected function in one code block. If an example in the task contradicts its text, follow the text."}]; 
+        if k + 1 < tries: text = ask(talk, True, k + 1)
     return best, dict(tests=len(tests), tries=tries, story=story)
