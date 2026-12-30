@@ -18,3 +18,10 @@ State on 2026-12-30: **reading works on the real model** (`dream.py`), answers f
 Limits: the power load does less arithmetic than the model and leaves out the SSD and the draft. The archive holds texts of Claude, not of Qwen4.
 Others on 16 GB Macs, their own figures: 25 tok/s (M4) and 22.5 (M2 Pro, reading at 21 tok/s) are both the 2-bit UD-IQ2_XXS with 9 to 11.6 GB taken.
 Not known yet: expert cache hits of Qwen4, tokens accepted on the user's own tasks, real speed.
+
+## To compare before any claim
+
+Same weights, same 4 bits, same memory, same tasks, on this Mac:
+
+- mlx-vlm `moe_offload`: a ready mode of the library our maths comes from. It also keeps the experts used last in memory and reads the rest from the SSD. In the code ours differs in reading a text layer by layer and in the SSD writing straight into shared memory. Not run here yet.
+- llama.cpp with the model mapped from the disk.
