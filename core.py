@@ -17,13 +17,14 @@ def plain(w, s, b):
 def half(a): return np.array(a.astype(mx.float16).view(mx.uint16))
 
 class Core:
-    STAT = ("asked", "missed", "waits", "ahead", "wait_ms", "encode_ms", "run_ms", "gpu_ms")
+    STAT = ("asked", "missed", "waits", "ahead", "wait_ms", "encode_ms", "run_ms", "gpu_ms", "gave_way")
     def __init__(self, engine):
         self.e, self.l = engine, build(); pool = engine.pool; self.c = C.c_void_p(self.l.core_new(open(f"{HERE}/core/core.metal").read().encode(), f"{os.path.dirname(mx.__file__)}/lib/mlx.metallib".encode())); self.check()
         block = np.array(engine.dense, copy=False); off = (C.c_size_t * len(engine.offsets))(*engine.offsets); self.l.core_memory(self.c, "\n".join(engine.names).encode(), ptr(block), C.c_size_t(block.nbytes), off)
-        self.stat = np.zeros(8, np.float64); mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
+        self.stat = np.zeros(9, np.float64); mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
         self.l.core_pool(self.c, pool.n, mem, size, ptr(pool.where), ptr(pool.owner), ptr(pool.stamp), ptr(pool.clock), ptr(pool.use), (C.c_int * 40)(*pool.fd), ptr(self.stat), 6)
-        self.l.core_ready(self.c); self.check(); self.V = engine.cfg.vocab_size
+        self.l.core_ready(self.c); self.check(); self.home(engine.home); self.V = engine.cfg.vocab_size
+    def home(self, d): self.l.core_home(self.c, C.c_float(d))
     def close(self): self.l.core_free(self.c); self.c = None
     def check(self):
         e = self.l.core_error(self.c).decode()

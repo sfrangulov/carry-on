@@ -169,6 +169,7 @@ class Maths(Qwen4ExpBatchInvariantForward):
     def back(self, core, x, h, w, slots, s, shared): return self._inject((self._switch_glu(core, x, slots) * s[..., None]).sum(axis=-2) + shared, h, w)
 
 class Engine:
+    home = float(os.environ.get("HOME_RULE", 0.2))   # how much worse an expert that is in memory may score to take the place of one that is not; 0: never
     def __init__(self, home=HOME, gb=4.0):
         mx.set_cache_limit(600_000_000)   # more spare memory makes reading slower, not faster
         ix = json.load(open(f"{home}/index.json")); self.model_path = ix["model"]

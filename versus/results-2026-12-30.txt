@@ -7,3 +7,8 @@ ours 6 GB |   ru: 41.4 tok/s over 200, first token 0.6 s | Footprint: 7518 MB | 
 ours 4 GB |   code: 28.5 tok/s over 200, first token 1.0 s | Footprint: 5610 MB | 17.8 W (GPU 9.1, CPU 2.9, memory 3.1) = 0.63 J a token | '```python
 from datetime import datetime, timedelta
 from typing import List, Set,'
+llama.cpp 4 GB |   code: 8.4 tok/s over 200 | Footprint: 4372 MB, with file pages 6.0 GB | 10.3 W (GPU 2.2, CPU 5.3, memory 1.4) = 1.22 J a token | '```python
+from datetime import datetime, timedelta
+from typing import Optional
+
+'

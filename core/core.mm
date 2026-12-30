@@ -145,20 +145,28 @@ struct Core {
       for (size_t i = 0; i < miss.size(); i++) { int s = order[i].second; if (owner[s] >= 0) where[owner[s]] = -1; owner[s] = l * EXPERTS + miss[i]; where[owner[s]] = s; stamp[s] = *clock; pending[s] = 1; jobs.push_back({l, miss[i], s}); } } cv.notify_all(); stat[1] += miss.size();
   }
   template <class F> bool until(F f) { double t = 0; for (int n = 0; !f(); n++) { if (n > 200) { __asm__ volatile("wfe"); if (n % 4096 == 0) { if (!t) t = now_ms(); else if (now_ms() - t > 30000 || bad) return false; } } } return true; }
-  std::vector<int> top(const volatile float* z, int k) { std::pair<float, int> v[EXPERTS]; for (int i = 0; i < EXPERTS; i++) v[i] = {-z[i], i}; std::nth_element(v, v + k - 1, v + EXPERTS); std::vector<int> r(k); for (int i = 0; i < k; i++) r[i] = v[i].second; return r; }
   void uniq(std::vector<int>& v) { std::sort(v.begin(), v.end()); v.erase(std::unique(v.begin(), v.end()), v.end()); }
   // which experts the router wants and with what weights; the missing ones are ordered. True: all are here
   std::vector<int> wanted; 
+  // The eight best of a token. With `slack` > 0 an expert that is not in memory gives way to the best one that is, if their scores differ by less than that:
+  // such ties are decided by rounding anyway. asked: the uses that count for the pool go to the experts the router named first.
+  float slack = 0;
+  void choose(int l, const volatile float* z, int* out, bool asked) {
+    int n = slack > 0 ? 32 : 8; std::pair<float, int> v[EXPERTS]; for (int i = 0; i < EXPERTS; i++) v[i] = {-z[i], i}; std::partial_sort(v, v + n, v + EXPERTS); auto at = [&](int k) { return where[l * EXPERTS + v[k].second]; };
+    if (asked) for (int j = 0; j < 8; j++) for (int k = 0; k < 3; k++) use_[(k * LAYERS + l) * EXPERTS + v[j].second] += 1;
+    int next = 8; for (int j = 7; j >= 0; j--) if (slack > 0 && at(j) < 0) { while (next < n && (at(next) < 0 || pending[at(next)].load())) next++; if (next < n && v[next].first - v[j].first < slack) { v[j] = v[next++]; stat[8] += asked; } }
+    for (int j = 0; j < 8; j++) out[j] = v[j].second;
+  }
   bool order_all(int l, const volatile float* z, int T) {
-    std::vector<int> u, miss; wanted.clear(); float* sh = (float*)share.p() + l * 64;
-    for (int t = 0; t < T; t++) { auto r = top(z + t * EXPERTS, 8); const volatile float* v = z + t * EXPERTS; float m = -INFINITY, sum = 0, e[8]; for (int k : r) m = std::max(m, float(v[k])); for (int j = 0; j < 8; j++) sum += e[j] = std::exp(v[r[j]] - m); for (int j = 0; j < 8; j++) sh[t * 8 + j] = e[j] / sum; wanted.insert(wanted.end(), r.begin(), r.end()); }
-    for (int e : wanted) for (int k = 0; k < 3; k++) use_[(k * LAYERS + l) * EXPERTS + e] += 1; u = wanted; uniq(u); ++*clock; stat[0] += u.size(); for (int e : u) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); }
+    std::vector<int> u, miss; wanted.resize(T * 8); float* sh = (float*)share.p() + l * 64;
+    for (int t = 0; t < T; t++) { int* r = &wanted[t * 8]; const volatile float* v = z + t * EXPERTS; choose(l, v, r, true); float m = -INFINITY, sum = 0, e[8]; for (int j = 0; j < 8; j++) m = std::max(m, float(v[r[j]])); for (int j = 0; j < 8; j++) sum += e[j] = std::exp(v[r[j]] - m); for (int j = 0; j < 8; j++) sh[t * 8 + j] = e[j] / sum; }
+    u = wanted; uniq(u); ++*clock; stat[0] += u.size(); for (int e : u) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); }
     if (!miss.empty()) bring(l, miss); return here(l);
   }
   bool here(int l) { for (int e : wanted) if (pending[where[l * EXPERTS + e]].load(std::memory_order_acquire) > 0) return false; return true; }
   void place(int l) { uint32_t* sl = (uint32_t*)slots.p() + l * 64; for (size_t i = 0; i < wanted.size(); i++) sl[i] = where[l * EXPERTS + wanted[i]]; }
   void look_ahead(int l, const volatile float* z, int T) {   // what the run ahead has named
-    std::vector<int> u, miss; for (int k = 0; k < T * EXPERTS; k++) if (!std::isfinite(z[k])) return; for (int t = 0; t < T; t++) { auto r = top(z + t * EXPERTS, 8); u.insert(u.end(), r.begin(), r.end()); } uniq(u); for (int e : u) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); } if (!miss.empty()) { bring(l, miss); stat[3] += miss.size(); }
+    std::vector<int> u(T * 8), miss; for (int k = 0; k < T * EXPERTS; k++) if (!std::isfinite(z[k])) return; for (int t = 0; t < T; t++) choose(l, z + t * EXPERTS, &u[t * 8], false); uniq(u); for (int e : u) { int s = where[l * EXPERTS + e]; if (s >= 0) stamp[s] = *clock; else miss.push_back(e); } if (!miss.empty()) { bring(l, miss); stat[3] += miss.size(); }
   }
   int step(const u16* emb, const u16* ng, int T, uint32_t keep) {
     @autoreleasepool {
@@ -249,6 +257,7 @@ int core_ready(Core* c) {
   }
 }
 void core_ahead(Core* c, int on) { c->ahead = on; }
+void core_home(Core* c, float d) { c->slack = d; }
 void core_prof(Core* c, int on) { c->prof = on; c->spent.clear(); }
 const char* core_spent(Core* c) { static str s; s.clear(); std::vector<std::pair<double, str>> v; for (auto& q : c->spent) v.push_back({q.second, q.first}); std::sort(v.rbegin(), v.rend()); for (auto& q : v) s += std::to_string(q.first) + " " + q.second + "\n"; return s.c_str(); }
 // the state: where to copy from and to
