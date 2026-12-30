@@ -1,0 +1,51 @@
+01:04 speed, Now drawing from 'AC Power', total = 11264.00M  used = 9643.00M  free = 1621.00M  (encryp
+exact talk              40 questions, prompt    94, first token  1.34 s, writing  31.8 tok/s, slowest  19.6
+exact translation        5 questions, prompt    53, first token  1.17 s, writing  30.2 tok/s, slowest  28.2
+exact summarization      5 questions, prompt   652, first token  2.36 s, writing  32.5 tok/s, slowest  30.2
+exact qa                 5 questions, prompt    34, first token  0.85 s, writing  33.5 tok/s, slowest  31.3
+exact math_reasoning     5 questions, prompt    93, first token  1.36 s, writing  33.0 tok/s, slowest  27.7
+exact rag                5 questions, prompt   720, first token  2.72 s, writing  27.7 tok/s, slowest  14.5
+exact all               65 questions, prompt   177, first token  1.34 s, writing  31.7 tok/s, slowest  14.5
+01:09 spec-bench exact 4 round 1 done
+quick talk              40 questions, prompt    94, first token  1.34 s, writing  35.5 tok/s, slowest  23.5
+quick translation        5 questions, prompt    53, first token  1.16 s, writing  34.7 tok/s, slowest  33.2
+quick summarization      5 questions, prompt   652, first token  2.26 s, writing  34.2 tok/s, slowest  31.5
+quick qa                 5 questions, prompt    34, first token  0.90 s, writing  34.7 tok/s, slowest  22.1
+quick math_reasoning     5 questions, prompt    93, first token  1.40 s, writing  31.7 tok/s, slowest  21.7
+quick rag                5 questions, prompt   720, first token  2.49 s, writing  31.6 tok/s, slowest  22.1
+quick all               65 questions, prompt   177, first token  1.35 s, writing  34.6 tok/s, slowest  21.7
+01:14 spec-bench quick 4 round 1 done
+exact talk              40 questions, prompt    94, first token  1.27 s, writing  40.7 tok/s, slowest  23.0
+exact translation        5 questions, prompt    53, first token  1.18 s, writing  38.4 tok/s, slowest  35.4
+exact summarization      5 questions, prompt   652, first token  2.72 s, writing  40.4 tok/s, slowest  38.1
+exact qa                 5 questions, prompt    34, first token  0.86 s, writing  42.3 tok/s, slowest  39.5
+exact math_reasoning     5 questions, prompt    93, first token  1.39 s, writing  42.4 tok/s, slowest  36.2
+exact rag                5 questions, prompt   720, first token  2.50 s, writing  40.7 tok/s, slowest  36.6
+exact all               65 questions, prompt   177, first token  1.27 s, writing  40.8 tok/s, slowest  23.0
+01:19 spec-bench exact 6 round 1 done
+exact talk              40 questions, prompt    94, first token  1.30 s, writing  32.5 tok/s, slowest  20.9
+exact translation        5 questions, prompt    53, first token  1.18 s, writing  29.7 tok/s, slowest  28.1
+exact summarization      5 questions, prompt   652, first token  2.65 s, writing  27.7 tok/s, slowest  18.5
+exact qa                 5 questions, prompt    34, first token  0.88 s, writing  32.6 tok/s, slowest  30.3
+exact math_reasoning     5 questions, prompt    93, first token  1.40 s, writing  27.5 tok/s, slowest  15.5
+exact rag                5 questions, prompt   720, first token  2.56 s, writing  28.7 tok/s, slowest  21.2
+exact all               65 questions, prompt   177, first token  1.35 s, writing  31.2 tok/s, slowest  15.5
+01:24 spec-bench exact 4 round 2 done
+quick talk              40 questions, prompt    94, first token  1.32 s, writing  35.8 tok/s, slowest  19.6
+quick translation        5 questions, prompt    53, first token  1.19 s, writing  34.5 tok/s, slowest  32.8
+quick summarization      5 questions, prompt   652, first token  2.31 s, writing  34.7 tok/s, slowest  31.7
+quick qa                 5 questions, prompt    34, first token  0.85 s, writing  37.9 tok/s, slowest  35.6
+quick math_reasoning     5 questions, prompt    93, first token  1.31 s, writing  36.1 tok/s, slowest  34.9
+quick rag                5 questions, prompt   720, first token  2.58 s, writing  32.6 tok/s, slowest  25.6
+quick all               65 questions, prompt   177, first token  1.31 s, writing  35.5 tok/s, slowest  19.6
+01:29 spec-bench quick 4 round 2 done
+exact talk              40 questions, prompt    94, first token  1.31 s, writing  40.1 tok/s, slowest  22.9
+exact translation        5 questions, prompt    53, first token  1.15 s, writing  39.5 tok/s, slowest  36.3
+exact summarization      5 questions, prompt   652, first token  2.78 s, writing  40.9 tok/s, slowest  38.2
+exact qa                 5 questions, prompt    34, first token  0.90 s, writing  41.5 tok/s, slowest  39.5
+exact math_reasoning     5 questions, prompt    93, first token  1.40 s, writing  41.3 tok/s, slowest  35.2
+exact rag                5 questions, prompt   720, first token  2.72 s, writing  39.5 tok/s, slowest  35.6
+exact all               65 questions, prompt   177, first token  1.33 s, writing  40.3 tok/s, slowest  22.9
+01:33 spec-bench exact 6 round 2 done
+01:58 versus done
+01:58 finished
