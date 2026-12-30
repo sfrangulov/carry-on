@@ -17,12 +17,14 @@ def plain(w, s, b):
 def half(a): return np.array(a.astype(mx.float16).view(mx.uint16))
 
 class Core:
-    STAT = ("asked", "missed", "waits", "ahead", "wait_ms", "encode_ms", "run_ms", "gpu_ms", "gave_way")
+    STAT = ("asked", "missed", "waits", "ahead", "wait_ms", "encode_ms", "run_ms", "gpu_ms", "gave_way", "head_ms")
     def __init__(self, engine):
         self.e, self.l = engine, build(); pool = engine.pool; self.c = C.c_void_p(self.l.core_new(open(f"{HERE}/core/core.metal").read().encode(), f"{os.path.dirname(mx.__file__)}/lib/mlx.metallib".encode())); self.check()
         block = np.array(engine.dense, copy=False); off = (C.c_size_t * len(engine.offsets))(*engine.offsets); self.l.core_memory(self.c, "\n".join(engine.names).encode(), ptr(block), C.c_size_t(block.nbytes), off)
-        self.stat = np.zeros(9, np.float64); mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
+        self.stat = np.zeros(10, np.float64); mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
         self.l.core_pool(self.c, pool.n, mem, size, ptr(pool.where), ptr(pool.owner), ptr(pool.stamp), ptr(pool.clock), ptr(pool.use), (C.c_int * 40)(*pool.fd), ptr(self.stat), 6)
+        self.head = getattr(engine, "head", None)
+        if self.head: names, offs, b = self.head[1], self.head[2], np.array(self.head[0], copy=False); self.l.core_memory(self.c, "\n".join(names).encode(), ptr(b), C.c_size_t(b.nbytes), (C.c_size_t * len(offs))(*offs))
         self.l.core_ready(self.c); self.check(); self.home(engine.home); self.V = engine.cfg.vocab_size
     def home(self, d): self.l.core_home(self.c, C.c_float(d))
     def close(self): self.l.core_free(self.c); self.c = None
@@ -55,6 +57,23 @@ class Core:
         if self.length + n > self.cap: self.l.core_grow(self.c, self.length + n + 4096); self.cap = self.l.core_room(self.c)
         if self.l.core_step(self.c, ptr(emb), ptr(ng), n, keep): self.check()
         self.last = list(ids); self.keep = n; return self.view("logits", (n, self.V))
+    def embed(self, ids): return plain(*(m[ids] for m in self.e.embed._m))
+    def past_of_head(self, streams, follow):
+        """The look-ahead head sees the end of what was read: the streams after the last layer and, for each token, the one that follows."""
+        n = len(follow); emb = self.embed(np.array(follow)) if n else np.zeros((1, 2048), np.uint16)
+        if self.l.core_past(self.c, ptr(streams), ptr(emb), n): self.check()
+    def guess(self, new, most, sure=0.0):
+        """new: the tokens that the last pass has settled. Up to `most` tokens that may follow, while the head believes in all of them together more than `sure`."""
+        p, out, all_ = C.c_float(), [], 1.0
+        emb = self.embed(np.array(new)); g = self.l.core_guess(self.c, ptr(emb), len(new), int(most > 0), C.byref(p))   # emb: a name of its own, or the memory is gone before the call
+        while g >= 0:
+            all_ *= p.value
+            if all_ < sure: break
+            out.append(g)
+            if len(out) >= most: break
+            emb = self.embed(np.array([g])); g = self.l.core_guess(self.c, ptr(emb), 0, 1, C.byref(p))
+        if g == -2: self.check()
+        return out, all_
     def end(self, state, keep=None):
         """Give the state back to MLX, so that the next text can be read."""
         keep = self.keep if keep is None else keep; self.past += self.last[:keep]; self.length += keep; self.keep = 0; n, cap = self.length, self.cap

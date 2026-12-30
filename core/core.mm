@@ -85,8 +85,8 @@ struct Core {
   void publish(Arg from, Arg to, Arg flag, uint32_t v, uint32_t n) { use(p_pub); bind({from, to, flag}); val32(v, 3); val32(n, 4); go(1, 1, 1, 256); }
 
   // attention or recurrent part and router of a layer; before it: hc_in has left the layer's normed state in n
-  void front(int i, const Way& w, const Pass& P) {
-    Layer& l = layer[i]; int T = P.T, o = 1 - par; auto pass = [&](int at) { [enc setBytes:&P length:sizeof P atIndex:at]; };
+  void front(Layer& l, const Way& w, const Pass& P) {
+    int T = P.T, o = 1 - par; auto pass = [&](int at) { [enc setBytes:&P length:sizeof P atIndex:at]; };
     bar(); mul(l.a.down, n, d, T); few(l.a.inj, n, w.inj, T);
     bar(); mix(l.a, d, n, w.x, P);
     bar();
@@ -99,15 +99,16 @@ struct Core {
       mul(l.q, w.x, bigq, T); mul(l.k, w.x, z, T); mul(l.v, w.x, z.at(TM * 1024), T); mul(l.ix, w.x, z.at(TM * 2048), T);
       bar(); use(p_aprep); bind({bigq, z, z.at(TM * 1024), z.at(TM * 2048), l.qn, l.kn, l.iqn, attz, l.K, l.V, IQ, l.IK}); pass(12); go(25, T, 1, 32);
       bar(); use(p_ablk); bind({l.IK, l.ikn, l.BK}); pass(3); go(T / 4 + 2, 1, 1, 32);
-      if ((L + T) / 4 > BUDGET) { bar(); use(p_pick); bind({IQ, l.BK, score, list}); pass(4); go(T, 1, 1, 1024); }
+      if ((P.L + T) / 4 > BUDGET) { bar(); use(p_pick); bind({IQ, l.BK, score, list}); pass(4); go(T, 1, 1, 1024); }
       bar(); use(p_att); bind({attz, l.K, l.V, list, bigq, atto}); pass(6); go(16, T, 1, 512); bar(); mul(l.o, atto, branch, T);
     }
     bar(); hc_in(true, w.h, w.inj, w.h, l.m.norm, T); bar(); mul(l.m.down, n, d, T); if (!P.peek) few(l.m.inj, n, w.inj, T); bar(); mix(l.m, d, n, w.x, P); bar(); mul(l.gate, w.x, w.rl, T);
   }
-  void experts(int i, const Way& w, Arg sl, Arg sh, int T) {
-    Layer& l = layer[i]; use(p_in); bind({pool[0], pool[1], pool[2], pool[3], pool[4], pool[5], w.x, sl, a}); go(32, 8, T, 128); bar();
+  void experts(Layer& l, const Arg* pool, const Way& w, Arg sl, Arg sh, int T) {
+    use(p_in); bind({pool[0], pool[1], pool[2], pool[3], pool[4], pool[5], w.x, sl, a}); go(32, 8, T, 128); bar();
     use(p_out); bind({pool[6], pool[7], pool[8], l.sdown.w, l.sdown.s, l.sdown.b, a, a1, sl, sh, sgv, branch}); go(128, T, 1, 128);
   }
+  void shared(Layer& l, const Way& w, int T) { use(p_one); bind({l.sg.w, l.sg.s, l.sg.b, l.sup.w, l.sup.s, l.sup.b, w.x, slots, a1}); go(32, 1, T, 128); few(l.sgate, w.x, sgv, T); }
   void wait_for(Arg flag, uint32_t value) { use(p_hold); bind({flag}); val32(value, 1); bind({lost}, 2); go(1, 1, 1, 1); }
   void encode(int T, uint32_t tag) {
     Pass P = {uint32_t(T), L, kept, uint32_t(cap), L / 4, 0, {}}, Q = P; Q.peek = 1; last = nil; for (auto& p : plan) p.clear(); memset(args.p(), 0, LAYERS * 32 * 12);
@@ -118,16 +119,48 @@ struct Core {
         hc_in(true, h, inj, h, l.a.norm, T); bar(); use(p_pg); bind({h, key, val, pnk, pnq, pnc, gv, phist.at((pring - 9) * H * 2)}); go(4, T, 1, 256); bar();
         use(p_pa); bind({h, gv, phist.at((pring - 9) * H * 2), pconv}); go(H / 256, T, 1, 256); bar(); hc_in(false, h, inj, h, l.a.norm, T);
       } else hc_in(i > 0, h, inj, h, l.a.norm, T);
-      front(i, real, P);
-      use(p_one); bind({l.sg.w, l.sg.s, l.sg.b, l.sup.w, l.sup.s, l.sup.b, x, slots, a1}); go(32, 1, T, 128); few(l.sgate, x, sgv, T);
+      front(l, real, P); shared(l, real, T);
       bar(); publish(rl, orouter.at(size_t(i) * TM * EXPERTS * 4), frouter, tag + i, T * EXPERTS); bar();
       if (ahead && i && i + 1 < LAYERS) {   // an expert is on its way from the SSD: meanwhile go on without it, only to learn what the next layer will want
-        wait_for(fanswer, tag + i); bar(); planning = i; experts(i, real, slots2.at(size_t(i) * 64 * 4), share2.at(size_t(i) * 64 * 4), T); bar(); hc_in(true, h, inj, draft.h, layer[i + 1].a.norm, T);
-        front(i + 1, draft, Q); bar(); publish(draft.rl, opeek.at(size_t(i + 1) * TM * EXPERTS * 4), fpeek, tag + i + 1, T * EXPERTS); planning = -1; bar();
+        wait_for(fanswer, tag + i); bar(); planning = i; experts(l, pool, real, slots2.at(size_t(i) * 64 * 4), share2.at(size_t(i) * 64 * 4), T); bar(); hc_in(true, h, inj, draft.h, layer[i + 1].a.norm, T);
+        front(layer[i + 1], draft, Q); bar(); publish(draft.rl, opeek.at(size_t(i + 1) * TM * EXPERTS * 4), fpeek, tag + i + 1, T * EXPERTS); planning = -1; bar();
       }
-      wait_for(fready, tag + i); bar(); experts(i, real, slots.at(size_t(i) * 64 * 4), share.at(size_t(i) * 64 * 4), T);
+      wait_for(fready, tag + i); bar(); experts(l, pool, real, slots.at(size_t(i) * 64 * 4), share.at(size_t(i) * 64 * 4), T);
     }
     bar(); hc_in(true, h, inj, h, mixer.norm, T); bar(); mul(mixer.down, n, d, T); bar(); mix(mixer, d, n, hidden, P); bar(); mul(head, hidden, logits, T);
+  }
+
+  // ---- the model's own look-ahead head: one more attention layer that sees the streams after the last layer and the token that follows, and names the token after it.
+  // Its experts always lie in memory, so the GPU routes them itself. It remembers at most 2,048 tokens and then starts afresh: that costs it a few guesses.
+  struct Head { bool on = false; Layer l; Hc mix; Mat fe, fh; Arg ne, nh, map, pool[9], emb, four, hid, logits, slots, share; Way w; uint32_t L = 0, own = 0, cap = 2048; } g;
+  void enter(Arg from, Arg emb, int T) {   // both inputs normed and melted into four streams
+    use(P("head_in")); bind({from, g.nh, emb, g.ne, n, x}); go(T, 1, 1, 256); bar(); mul(g.fh, n, g.four, T * 4); mul(g.fe, x, branch, T); bar(); use(P("head_sum")); bind({g.four, branch, g.w.h}); go(H / 256, T, 1, 256); bar(); hc_in(false, g.w.h, g.w.inj, g.w.h, g.l.a.norm, T);
+  }
+  Pass head_pass(int T, uint32_t at) { return {uint32_t(T), at, 0, g.cap, at / 4, 0, {}}; }
+  void remember(Arg from, Arg emb, int T, uint32_t at) {   // tokens that only have to be seen by later ones: keys and values, nothing else
+    Pass P = head_pass(T, at); Layer& l = g.l; enter(from, emb, T); bar(); mul(l.a.down, n, d, T); bar(); mix(l.a, d, n, g.w.x, P); bar(); mul(l.k, g.w.x, z, T); mul(l.v, g.w.x, z.at(TM * 1024), T); mul(l.ix, g.w.x, z.at(TM * 2048), T); bar();
+    use(p_aprep); bind({bigq, z, z.at(TM * 1024), z.at(TM * 2048), l.qn, l.kn, l.iqn, attz, l.K, l.V, IQ, l.IK}); [enc setBytes:&P length:sizeof P atIndex:12]; go(25, T, 1, 32); bar(); use(p_ablk); bind({l.IK, l.ikn, l.BK}); [enc setBytes:&P length:sizeof P atIndex:3]; go(T / 4 + 2, 1, 1, 32); bar();
+  }
+  void name_next(Arg from, Arg emb, uint32_t at) {
+    Pass P = head_pass(1, at); Layer& l = g.l; enter(from, emb, 1); front(l, g.w, P); shared(l, g.w, 1); bar(); use(this->P("head_pick")); bind({g.w.rl, g.map, g.slots, g.share}); go(1, 1, 1, 1); bar(); experts(l, g.pool, g.w, g.slots, g.share, 1);
+    bar(); hc_in(true, g.w.h, g.w.inj, g.w.h, g.mix.norm, 1); bar(); mul(g.mix.down, n, d, 1); bar(); mix(g.mix, d, n, g.hid, P); bar(); mul(head, g.hid, g.logits, 1);
+  }
+  bool run(void (^body)()) {
+    if (fresh) { [home commit]; [home requestResidency]; fresh = false; } bool was = prof; prof = false; id<MTLCommandBuffer> cb = [queue commandBufferWithUnretainedReferences]; enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]; last = nil; body(); [enc endEncoding]; enc = nil; [cb commit]; [cb waitUntilCompleted]; prof = was;
+    stat[9] += (cb.GPUEndTime - cb.GPUStartTime) * 1e3; if (cb.error) error = cb.error.localizedDescription.UTF8String; return !cb.error;
+  }
+  // T > 0: the first T tokens of the last pass stay, emb are the tokens that follow each; with `name` it says what comes next. T = 0: goes on from its own last guess, whose embedding is emb.
+  int guess(const u16* emb, int T, bool name, float* sure) {
+    @autoreleasepool {
+      if (g.L + g.own + 2 * TM > g.cap) { if (!T) return -1; g.L = 0; } memcpy(g.emb.p(), emb, std::max(T, 1) * D * 2); if (T) g.own = 0; uint32_t at = g.L + g.own;
+      if (!run(^{ int k = T - name; if (k > 0) remember(h, g.emb, k, at); if (name) name_next(T ? h.at(size_t(k) * H * 2) : g.w.h, T ? g.emb.at(size_t(k) * D * 2) : g.emb, T ? at + k : at); })) return -2;
+      if (T) g.L += T; else g.own++; if (!name) return -1;
+      const __fp16* v = (const __fp16*)g.logits.p(); enum { N = 248320, B = 640 }; static float tops[N / B]; float m = -INFINITY; int best = 0; for (int b = 0; b < N / B; b++) { __fp16 t = -INFINITY; const __fp16* q = v + b * B; for (int i = 0; i < B; i++) t = q[i] > t ? q[i] : t; tops[b] = t; if (t > m) { m = t; best = b; } }
+      int k = best * B; while (float(v[k]) != m && k < N - 1) k++; float sum = 0; for (int b = 0; b < N / B; b++) if (tops[b] > m - 9) for (int i = 0; i < B; i++) { float t = v[b * B + i]; if (t > m - 9) sum += std::exp(t - m); } *sure = 1 / sum; return k;
+    }
+  }
+  int past(const u16* streams, const u16* emb, int N) {   // what was read before the answer
+    @autoreleasepool { g.L = g.own = 0; if (!N) return 0; Arg s = make(size_t(N) * H * 2), e = make(size_t(N) * D * 2); memcpy(s.p(), streams, size_t(N) * H * 2); memcpy(e.p(), emb, size_t(N) * D * 2); bool ok = run(^{ for (int i = 0; i < N; i += TM) remember(s.at(size_t(i) * H * 2), e.at(size_t(i) * D * 2), std::min<int>(TM, N - i), i); }); leave(s); leave(e); g.L = N; return ok ? 0 : 1; }
   }
 
   // ---- the pool
@@ -249,6 +282,13 @@ int core_ready(Core* c) {
       } else { str r = p + "self_attn."; l.q = mat(r + "q_proj", D, H); l.k = mat(r + "k_proj", D, 512); l.v = mat(r + "v_proj", D, 512); l.o = mat(r + "o_proj", 4096, D); l.ix = mat(r + "indexer.index_qk_proj", D, 640); l.qn = arg(r + "q_norm.weight"); l.kn = arg(r + "k_norm.weight"); l.iqn = arg(r + "indexer.q_layernorm.weight"); l.ikn = arg(r + "indexer.k_layernorm.weight"); }
     }
     c->mixer = hc("model.hyper_connection_mixer", false); c->head = mat("lm_head", D, 248320); str p = "model.layers.1.ple."; c->pkey = mat(p + "key_proj", D, H); c->pval = mat(p + "value_proj", D, D); c->pconv = arg(p + "conv1d.weight"); c->pnk = arg(p + "norm_key.weight"); c->pnq = arg(p + "norm_query.weight"); c->pnc = arg(p + "norm_conv.weight");
+    if (c->weights.count("mtp.map")) {
+      auto& g = c->g; Layer& l = g.l; str p = "mtp.layers.0.", r = p + "self_attn."; g.on = true; l.lin = false; l.a = hc(p + "attn_hyper_connection", true); l.m = hc(p + "mlp_hyper_connection", true); g.mix = hc("mtp.hyper_connection_mixer", false); g.fe = mat("mtp.fc_embedding", D, D); g.fh = mat("mtp.fc_hidden", D, D); g.ne = arg("mtp.pre_fc_norm_embedding.weight"); g.nh = arg("mtp.pre_fc_norm_hidden.weight"); g.map = arg("mtp.map");
+      l.gate = mat(p + "mlp.gate", D, EXPERTS, 8); l.sgate = mat(p + "mlp.shared_expert_gate", D, 1, 8); l.sg = mat(p + "mlp.shared_expert.gate_proj", D, 512); l.sup = mat(p + "mlp.shared_expert.up_proj", D, 512); l.sdown = mat(p + "mlp.shared_expert.down_proj", 512, D);
+      l.q = mat(r + "q_proj", D, H); l.k = mat(r + "k_proj", D, 512); l.v = mat(r + "v_proj", D, 512); l.o = mat(r + "o_proj", 4096, D); l.ix = mat(r + "indexer.index_qk_proj", D, 640); l.qn = arg(r + "q_norm.weight"); l.kn = arg(r + "k_norm.weight"); l.iqn = arg(r + "indexer.q_layernorm.weight"); l.ikn = arg(r + "indexer.k_layernorm.weight");
+      int k = 0; for (const char* q : {"gate_proj", "up_proj", "down_proj"}) for (const char* t : {".weight", ".scales", ".biases"}) g.pool[k++] = arg(str("mtp.pool.") + q + t);
+      l.K = c->make(size_t(g.cap) * 1024); l.V = c->make(size_t(g.cap) * 1024); l.IK = c->make(size_t(g.cap) * 256); l.BK = c->make(size_t(g.cap) * 64); g.emb = c->make(TM * D * 2); g.four = c->make(TM * H * 2); g.hid = c->make(D * 2); g.logits = c->make(248320 * 2); g.slots = c->make(64 * 4); g.share = c->make(64 * 4); g.w = {c->make(TM * H * 2), c->make(TM * D * 2), c->make(TM * 8), c->make(TM * EXPERTS * 2)};
+    }
     size_t R = TM * 2; c->n = c->make(R * H); c->d = c->make(R * 256); c->h = c->make(R * H); c->inj = c->make(R * 4); c->x = c->make(R * D); c->branch = c->make(R * D); c->rl = c->make(R * EXPERTS); c->a = c->make(R * 8 * 512); c->a1 = c->make(R * 512); c->sgv = c->make(R);
     c->z = c->make(R * 4096); c->bigq = c->make(R * H); c->attz = c->make(R * 4096); c->IQ = c->make(R * 512); c->list = c->make(TM * BUDGET * 4); c->atto = c->make(R * 4096); c->hidden = c->make(R * D); c->logits = c->make(R * 248320); c->key = c->make(R * H); c->val = c->make(R * D); c->ngram = c->make(R * D); c->gv = c->make(R * H); c->phist = c->make(size_t(RING) * H * 2);
     c->frouter = c->make(4); c->fready = c->make(4); c->fanswer = c->make(4); c->fpeek = c->make(4); c->opeek = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots2 = c->make(LAYERS * 64 * 4); c->share2 = c->make(LAYERS * 64 * 4); c->args = c->make(LAYERS * 32 * 12); c->real = {c->h, c->x, c->inj, c->rl}; c->draft = {c->make(R * H), c->make(R * D), c->make(R * 4), c->make(R * EXPERTS)}; c->lost = c->make(4); c->orouter = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots = c->make(LAYERS * 64 * 4); c->share = c->make(LAYERS * 64 * 4);
@@ -258,6 +298,8 @@ int core_ready(Core* c) {
 }
 void core_ahead(Core* c, int on) { c->ahead = on; }
 void core_home(Core* c, float d) { c->slack = d; }
+int core_guess(Core* c, const u16* emb, int T, int name, float* sure) { return c->guess(emb, T, name, sure); }
+int core_past(Core* c, const u16* streams, const u16* emb, int N) { return c->past(streams, emb, N); }
 void core_prof(Core* c, int on) { c->prof = on; c->spent.clear(); }
 const char* core_spent(Core* c) { static str s; s.clear(); std::vector<std::pair<double, str>> v; for (auto& q : c->spent) v.push_back({q.second, q.first}); std::sort(v.rbegin(), v.rend()); for (auto& q : v) s += std::to_string(q.first) + " " + q.second + "\n"; return s.c_str(); }
 // the state: where to copy from and to

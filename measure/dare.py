@@ -1,0 +1,15 @@
+"""dare.py TOKENS TASK,TASK DARE:SURE:TRUST...: how bold should the look-ahead head be? 4 GB for experts."""
+import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
+import time, collections, numpy as np, dream
+from transformers import AutoTokenizer
+from tasks import TASKS
+N = int(sys.argv[1]); e = dream.Engine(gb=4.0); tok = AutoTokenizer.from_pretrained(e.model_path); stop = {tok.convert_tokens_to_ids("<|im_end|>")}; start = {}
+for name in sys.argv[2].split(","): ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": TASKS[name]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False); st = e.fresh(); e.read(ids[:-4], st); start[name] = ids, st, e.tail
+from talk import copied
+for v in sys.argv[3:]:
+    a, b, c = v.split(":"); e.dare, e.sure, e.trust = int(a), float(b), int(c); by = collections.defaultdict(list); each = []
+    for name, (ids, st, tail) in start.items():
+        e.tail = tail; g = e.write(ids[-4:], copied(st), len(ids) - 4, N, stop, ids[:-4], 8 if e.dare else 1); next(g); step = e.core.step
+        def timed(x, k): t = time.perf_counter(); r = step(x, k); by[len(x)].append(1000 * (time.perf_counter() - t)); return r
+        e.core.step = timed; t = time.time(); n = len(list(g)); w = time.time() - t; e.core.step = step; each.append((name, n, w))
+    print(f"{v:9} {sum(n for _, n, _ in each) / sum(w for *_, w in each):5.1f} tok/s |", " ".join(f"{k} {n / w:.1f}" for k, n, w in each), "| passes of T: ms", " ".join(f"{T}: {len(x)} x {np.mean(x):.0f}" for T, x in sorted(by.items())), flush=True)

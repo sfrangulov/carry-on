@@ -16,8 +16,9 @@ from mlx_vlm.models.qwen4_exp.language import LanguageModel, QSAKVCache, Qwen4Ex
 from mlx_vlm.models.qwen4_moe.config import TextConfig
 from mlx_vlm.models.switch_layers import QuantizedSwitchLinear, SwitchGLU
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~/.cache/dream-engine/qwen4-35b-a3b-4bit-half")   # scales and biases in float16: an M2 has no bfloat16 in hardware
-EXPERTS, LAYERS, STEP, BLOCK, SMALL = 256, 40, 512, 8, 256
+EXPERTS, LAYERS, STEP, BLOCK, SMALL, TAIL = 256, 40, 512, 8, 256, 256
 # one expert on the disk: three matrices, each with its scales and biases, one after another, whole pages
 PARTS = [(p, k) for p in ("gate_proj", "up_proj", "down_proj") for k in ("weight", "scales", "biases")]
 SHAPE = {"gate_proj": (512, 2048), "up_proj": (512, 2048), "down_proj": (2048, 512)}
@@ -52,6 +53,18 @@ def pack(model, out):
     mx.save_safetensors(f"{out}/dense.safetensors", rest); mx.save_safetensors(f"{out}/embed.safetensors", embed)
     if not os.path.exists(f"{out}/table.json"): ple_storage.materialize_interleaved_ple_store(model, f"{out}/table.json", data_file="table.rows")
     json.dump(dict(model=os.path.abspath(model), text_config=json.load(open(f"{model}/config.json"))["text_config"]), open(f"{out}/index.json", "w"))
+
+def pack_head(source, out=HOME, few=64):
+    """The model's own look-ahead head (mtp.*, left out of the MLX build; studies/fetch_head.py brings it): 4 bits, only the experts it uses most."""
+    w, o = mx.load(source), {}; keep = json.load(open(f"{HERE}/core/head_experts.json"))[:int(few)]
+    def add(k, x, bits=4): q = mx.quantize(x.astype(mx.float32), group_size=64, bits=bits); o.update({f"{k}.{n}": v if n == "weight" else v.astype(mx.float16) for n, v in zip(("weight", "scales", "biases"), q)}); mx.eval(q)
+    for k, x in w.items():
+        k = k.removesuffix(".weight")
+        if k.endswith("gate_up_proj"): x = x[mx.array(keep)]; add("mtp.pool.gate_proj", x[:, :512]); add("mtp.pool.up_proj", x[:, 512:])
+        elif k.endswith("experts.down_proj"): add("mtp.pool.down_proj", x[mx.array(keep)])
+        elif x.ndim == 2: add(k, x, 8 if k.endswith("gate") else 4)
+        else: o[k + ".weight"] = x.astype(mx.float16)
+    m = np.full(EXPERTS, 0xffffffff, np.uint32); m[keep] = np.arange(len(keep)); o["mtp.map"] = mx.array(m); mx.save_safetensors(f"{out}/head.safetensors", o)
 
 class Table(ple_storage.QuantizedMMapNGramEmbedding):
     """The n-gram table (11.5 GB) stays on the SSD; the rows of a whole text are fetched at once by many threads."""
@@ -170,6 +183,8 @@ class Maths(Qwen4ExpBatchInvariantForward):
 
 class Engine:
     home = float(os.environ.get("HOME_RULE", 0.2))   # how much worse an expert that is in memory may score to take the place of one that is not; 0: never
+    dare, sure = int(os.environ.get("DARE", 1)), float(os.environ.get("SURE", .3))   # how many tokens the look-ahead head may propose, and how sure it must be of all of them together
+    trust = int(os.environ.get("TRUST", 3))   # an echo longer than this needs no word of the head
     def __init__(self, home=HOME, gb=4.0):
         mx.set_cache_limit(600_000_000)   # more spare memory makes reading slower, not faster
         ix = json.load(open(f"{home}/index.json")); self.model_path = ix["model"]
@@ -179,7 +194,7 @@ class Engine:
         lm.model.embed_tokens = self.embed = Rows(f"{home}/embed.safetensors"); lm.set_dtype(mx.float16)
         nn.quantize(lm, group_size=64, bits=4, class_predicate=lambda p, x: isinstance(x, nn.Linear) and ({"group_size": 64, "bits": 8} if p.endswith(("mlp.gate", "shared_expert_gate")) else True))
         self.dense, self.names, self.offsets, w = one_block(f"{home}/dense.safetensors"); lm.load_weights(w); lm.eval(); mx.eval(lm.parameters()); self.layers, self.mixer = lm.model.layers, lm.model.hyper_connection_mixer
-        self.V = Maths(); self.core = None; mx.clear_cache()
+        self.V = Maths(); self.core = self.tail = None; self.head = one_block(f"{home}/head.safetensors")[:3] if os.path.exists(f"{home}/head.safetensors") else None; mx.clear_cache()
     def fresh(self): return [ArraysCache(size=4 if "ple" in l else 2) if l.is_linear else QSAKVCache() for l in self.layers]
     def read(self, ids, state, tick=None):
         """The text goes through the model; returns the last hidden row."""
@@ -201,6 +216,7 @@ class Engine:
         if belt:   # the last two layers are still on the belt: use them
             for i in (LAYERS - 2, LAYERS - 1):
                 e = np.flatnonzero(pool.where[i] < 0); pool.give(i, e, i % 2 * EXPERTS + e); pool.stamp[i % 2 * EXPERTS + e] = 1
+        if self.head: self.tail = ids[0, -TAIL:].tolist(), np.array(h[0, -TAIL:].astype(mx.float16).view(mx.uint16))   # what the look-ahead head will see of the text
         out = self.mixer(h[:, -1:]); mx.eval(out); del h; mx.clear_cache(); return out
     def close(self):
         if self.core: self.core.close(); self.core = None
@@ -216,11 +232,15 @@ class Engine:
         """Yields tokens. ids: the last 1 to 8 tokens of the text, not read yet; state: what read() made of the `length` tokens before them, past: those tokens.
         At the end the state holds self.length tokens: everything but the last token yielded.
         block: at most so many tokens a pass, 1: no proposals; pace: not more tokens a second than this, for a cool Mac; how: temperature, top_p, top_k, min_p."""
-        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); rng = np.random.default_rng(seed); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
+        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); rng = np.random.default_rng(seed); past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
+        head = core.head and block > 1
+        if head: t, h = self.tail if self.tail and self.tail[0] == past[-len(self.tail[0]):] else ([], np.zeros((1, 8192), np.uint16)); core.past_of_head(h, [*t[1:], ids[0]] if t else [])
         try:
-            z = core.step(ids, 0); keep = len(ids); b = pick(real(z[-1]), rng, **how); echo.add([b]); done = 1; t = time.monotonic(); yield b
+            z = core.step(ids, 0); keep = len(ids); b = pick(real(z[-1]), rng, **how); echo.add([b]); new = [*ids[1:], b]; done = 1; t = time.monotonic(); yield b
             while b not in stop and done < limit:
-                prop = echo.say(min(block, limit - done) - 1); z = core.step([b, *prop], keep); new = []
+                most = min(block, limit - done) - 1; prop = echo.say(most)
+                if head: mine, p = core.guess(new, 0 if len(prop) > self.trust else min(most, self.dare), self.sure); prop = prop if len(prop) > self.trust or prop and prop[:len(mine)] == mine else mine
+                z = core.step([b, *prop], keep); new = []
                 for j in range(len(prop) + 1):
                     b = pick(real(z[j]), rng, **how); new.append(b)
                     if b in stop or j == len(prop) or b != prop[j]: break
@@ -258,4 +278,4 @@ def core_of(engine):
     return Core(engine)
 
 if __name__ == "__main__":
-    t = time.time(); assert sys.argv[1] == "pack"; pack(*sys.argv[2:]); print(f"packed in {time.time() - t:.0f} s")
+    t = time.time(); {"pack": pack, "head": pack_head}[sys.argv[1]](*sys.argv[2:]); print(f"packed in {time.time() - t:.0f} s")

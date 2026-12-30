@@ -203,3 +203,19 @@ kernel void ple_gate(device const bf* h [[buffer(0)]], device const bf* key [[bu
 kernel void ple_add(device bf* h [[buffer(0)]], device const bf* gv [[buffer(1)]], device const bf* hist [[buffer(2)]], device const bf* w [[buffer(3)]], uint2 p [[thread_position_in_grid]]) {
   float a = 0; for (uint m = 0; m < 4; m++) a += float(hist[(p.y + 3 * m) * 8192 + p.x]) * float(w[p.x * 4 + m]); uint i = p.y * 8192 + p.x; h[i] = bf(float(h[i]) + float(bf(float(gv[i]) + silu(a))));
 }
+
+// ---- the look-ahead head: the streams after the last layer under one common norm, the embedding of the token that follows under its own
+kernel void head_in(device const bf* h [[buffer(0)]], device const bf* hw [[buffer(1)]], device const bf* e [[buffer(2)]], device const bf* ew [[buffer(3)]], device bf* hn [[buffer(4)]], device bf* en [[buffer(5)]],
+                    uint t [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]], uint sl [[thread_index_in_simdgroup]]) {
+  threadgroup float2 part[8]; h += t * 8192; hn += t * 8192; e += t * 2048; en += t * 2048; float2 s = 0;
+  for (uint i = l; i < 2048; i += 256) { float4 a = float4(((device const bf4*)h)[i]); s.x += dot(a, a); } for (uint i = l; i < 512; i += 256) { float4 a = float4(((device const bf4*)e)[i]); s.y += dot(a, a); }
+  s = simd_sum(s); if (sl == 0) part[sg] = s; threadgroup_barrier(mem_flags::mem_threadgroup); s = 0; for (uint i = 0; i < 8; i++) s += part[i]; s = rsqrt(s / float2(8192, 2048) + EPS);
+  for (uint i = l; i < 2048; i += 256) ((device bf4*)hn)[i] = bf4(float4(((device const bf4*)h)[i]) * s.x * (1 + float4(((device const bf4*)hw)[i]))); for (uint i = l; i < 512; i += 256) ((device bf4*)en)[i] = bf4(float4(((device const bf4*)e)[i]) * s.y * (1 + float4(((device const bf4*)ew)[i])));
+}
+kernel void head_sum(device const bf* four [[buffer(0)]], device const bf* e [[buffer(1)]], device bf* out [[buffer(2)]], uint2 p [[thread_position_in_grid]]) { uint i = p.y * 8192 + p.x; out[i] = bf(float(four[i]) + float(e[p.y * 2048 + p.x % 2048])); }
+// the eight best of those experts that the head has kept, and their shares
+kernel void head_pick(device const bf* z [[buffer(0)]], device const uint* map [[buffer(1)]], device uint* slots [[buffer(2)]], device float* share [[buffer(3)]]) {
+  float v[8]; uint at[8]; for (uint j = 0; j < 8; j++) { v[j] = -INFINITY; at[j] = 0; }
+  for (uint i = 0; i < 256; i++) { if (map[i] == 0xffffffffu) continue; float x = z[i]; if (x <= v[7]) continue; uint j = 7; while (j > 0 && v[j - 1] < x) { v[j] = v[j - 1]; at[j] = at[j - 1]; j--; } v[j] = x; at[j] = map[i]; }
+  float sum = 0; for (uint j = 0; j < 8; j++) sum += exp(v[j] - v[0]); for (uint j = 0; j < 8; j++) { slots[j] = at[j]; share[j] = exp(v[j] - v[0]) / sum; }
+}
