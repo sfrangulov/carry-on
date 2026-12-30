@@ -10,8 +10,16 @@ import dream
 STATES = os.path.expanduser("~/.cache/dream-engine/states-half")
 
 class Saved:
-    """The model's state after a text, so that the text need not be read again."""
-    def __init__(self, ids, state): self.ids, self.state = list(ids), copied(state); self.bytes = sum(x.nbytes for c in self.state for x in (c.cache if isinstance(c, ArraysCache) else c.state) if isinstance(x, mx.array))
+    """The model's state after a text, so that the text need not be read again. What attention keeps only grows as a talk goes on: a shorter text leans on the longer one's
+    memory, so that a bookmark in a long talk costs 65 MB and not a gigabyte."""
+    def __init__(self, ids, state):
+        self.ids, self.state = list(ids), copied(state); size = lambda recurrent: sum(x.nbytes for c in self.state if isinstance(c, ArraysCache) == recurrent for x in (c.cache if recurrent else c.state) if isinstance(x, mx.array)); self.own, self.shared = size(True), [size(False)]
+    def starts(self, other): return len(self.ids) < len(other.ids) and other.ids[:len(self.ids)] == self.ids
+    def lean(self, other):
+        n = len(self.ids)
+        for a, b in zip(self.state, other.state):
+            if not isinstance(a, ArraysCache): k, v, ik, pos, bk, ratio = b.state; a.state = (k[..., :n, :], v[..., :n, :], ik[..., :n, :], pos[..., :n], bk if bk is None else bk[..., :n // 4, :], ratio); mx.eval([x for x in a.state if isinstance(x, mx.array)])
+        self.shared = other.shared
 def copied(state):   # other array objects over the same memory: MLX copies on write
     out = []
     for c in state:
@@ -22,7 +30,7 @@ def copied(state):   # other array objects over the same memory: MLX copies on w
     return out
 
 class Talk:
-    ROOM, DISK, LONG = 7e8, 6e9, 1500   # bytes for states in memory and on the disk; shorter texts are not worth a file
+    ROOM, DISK, LONG = 7e8, 6e9, 1500   # bytes for states in memory, beside the newest, and on the disk; shorter texts are not worth a file
     def __init__(self, gb=4.0, save=True, pace=0, home=dream.HOME):
         self.e = e = dream.Engine(home, gb); self.pace = pace; self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
         self.stop = {i("<|im_end|>"), i("<|endoftext|>")}; self.start, self.think, self.unthink, self.tool, self.untool = (i(x) for x in ("<|im_start|>", "<think>", "</think>", "<tool_call>", "</tool_call>")); os.makedirs(STATES, exist_ok=True)
@@ -31,8 +39,11 @@ class Talk:
     def close(self): self.kept = []; self.e.close()
     # ---- saved states
     def remember(self, ids, state, disk=False):
-        self.kept = [k for k in self.kept if k.ids != list(ids)] + [Saved(ids, state)]; self.thin()
-        if disk and self.save and len(ids) >= self.LONG:
+        new = Saved(ids, state); self.kept = [k for k in self.kept if k.ids != new.ids]
+        for k in self.kept:
+            if k.starts(new): k.lean(new)
+        self.kept.append(new); self.thin()
+        if disk and self.save and len(ids) >= max(self.LONG, 2 * self.on_disk(new.ids)[0]):   # a growing talk is written again only when it has doubled
             a = np.array(ids, np.int32); path = f"{STATES}/{hashlib.sha256(a.tobytes()).hexdigest()[:24]}"
             if not os.path.exists(path + ".safetensors"):
                 T, ratio = {}, {}
@@ -42,7 +53,13 @@ class Talk:
                         elif x is not None: ratio[f"{i}.{j}"] = x
                 mx.save_safetensors(path + ".part.safetensors", T, {"plain": json.dumps(ratio), "model": self.e.model_path}); a.tofile(path + ".ids"); os.rename(path + ".part.safetensors", path + ".safetensors"); self.tidy()
     def thin(self):   # the newest always stays
-        while len(self.kept) > 1 and sum(k.bytes for k in self.kept) > self.ROOM: self.kept.pop(0)
+        while len(self.kept) > 1 and sum(k.own for k in self.kept) + sum(x[0] for x in {id(k.shared): k.shared for k in self.kept if k.shared is not self.kept[-1].shared}.values()) > self.ROOM: self.kept.pop(0)
+    def on_disk(self, ids, less=0):
+        """The longest text with a file that this one starts with: its length and the file."""
+        a = np.array(ids, np.int32); n, path = 0, None
+        for f in os.listdir(STATES):
+            if f.endswith(".ids") and n < (m := os.path.getsize(f"{STATES}/{f}") // 4) <= len(a) - less and os.path.exists(p := f"{STATES}/{f[:-4]}.safetensors") and np.array_equal(np.fromfile(f"{STATES}/{f}", np.int32), a[:m]): n, path = m, p
+        return n, path
     def tidy(self):
         f = sorted((os.path.getmtime(p), os.path.getsize(p), p) for p in (f"{STATES}/{x}" for x in os.listdir(STATES)) if p.endswith(".safetensors")); total = sum(x[1] for x in f)
         for _, n, p in f[:-1]:
@@ -50,9 +67,8 @@ class Talk:
             os.remove(p); os.path.exists(q := p.replace(".safetensors", ".ids")) and os.remove(q); total -= n
     def recall(self, ids):
         """The longest text already read that this one starts with."""
-        a = np.array(ids, np.int32); best = max((k for k in self.kept if len(k.ids) < len(ids) and k.ids == ids[:len(k.ids)]), key=lambda k: len(k.ids), default=None); n = len(best.ids) if best else 0; path = None
-        for f in os.listdir(STATES):
-            if f.endswith(".ids") and n < (m := os.path.getsize(f"{STATES}/{f}") // 4) < len(a) and os.path.exists(p := f"{STATES}/{f[:-4]}.safetensors") and np.array_equal(np.fromfile(f"{STATES}/{f}", np.int32), a[:m]): n, path = m, p
+        best = max((k for k in self.kept if len(k.ids) < len(ids) and k.ids == ids[:len(k.ids)]), key=lambda k: len(k.ids), default=None); n, path = self.on_disk(ids, 1)
+        if best and len(best.ids) >= n: path = None
         if path:
             T, meta = mx.load(path, return_metadata=True)
             if meta.get("model") == self.e.model_path:

@@ -47,6 +47,30 @@ Quality is judged against the same weights computed in float32. KL is the distan
 | A document of 10,000 tokens through the server | 3 of 3 answers right; the first after 32 s, the next after 1.8 s, after a restart 6 s |
 | Server: tools, stream, stop strings, a client that leaves, two at once, sleep and return | all pass |
 
+## Long agent work
+
+A real task through the server (`tests/agent_test.py`): 5,300 tokens of instructions and tools, a small project with two bugs, a new method to add, thoughts on. The model looks round, edits and runs the tests by itself; hidden tests judge it.
+
+| | This engine | llama.cpp, its best way |
+|---|---|---|
+| Result | solved, hidden tests pass, no bad calls | solved, hidden tests pass, no bad calls |
+| Time | 89 s, 6 turns | 236 s, 5 turns |
+| Waiting for first words, in all | 25 s for 5,912 tokens | 120 s for 5,898 tokens |
+| Writing | 1,431 tokens at 23.8 tok/s | 701 tokens at 6.1 tok/s |
+
+One run each; other programs were at work beside the second one, at least at its end. In its first minute, reading alone, llama.cpp did 103 to 109 tokens a second.
+
+A talk that grows by about 5,500 tokens a turn (`tests/long_test.py 11 5500`):
+
+| Length of the talk | Reading the new part | Writing a call of 38 tokens | Memory |
+|---|---|---|---|
+| 5,900 | 389 tok/s | 23.8 tok/s | 6.4 GB |
+| 22,500 | 315 | 16.9 | 7.8 GB |
+| 39,300 | 309 | 17.0 | 8.0 GB |
+| 61,000 | 211 | 13.3 | 8.9 GB |
+
+Answers of 160 tokens at 44,000 to 50,000 tokens came at 20 to 22 tok/s. Longer talks were not tried. Only what is new in a turn is read; bookmarks at the borders of messages share the attention's memory, 65 MB each, and a growing talk goes to the disk only when it has doubled.
+
 ## How it works
 
 1. **A pool of experts.** One piece of memory holds the experts used most in the last 2, 20 and 200 tokens. The SSD writes straight into it, the GPU reads straight from it, nothing is copied. 15% fewer reads than "last used stays".
@@ -77,6 +101,7 @@ Quality is judged against the same weights computed in float32. KL is the distan
 ## Later
 
 - About 2 ms a token (7%) are left outside the GPU and the SSD: preparing the next command while the GPU works, the table's rows in C++.
+- In a long talk the attention's memory lies twice, in MLX and in the core: 1.4 GB too much at 61,000 tokens. Reading slows there by almost half.
 - Give memory back when macOS runs short.
 
 ## Files
