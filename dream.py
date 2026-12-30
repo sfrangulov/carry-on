@@ -94,7 +94,7 @@ class Pool:
         self.fd = [os.open(f"{home}/experts/{i:02d}.bin", os.O_RDONLY) for i in range(LAYERS)]
         for f in self.fd: fcntl.fcntl(f, fcntl.F_NOCACHE, 1)
         self.bytes = [memoryview(m).cast("B") for m in self.mem]
-        self.where = np.full((LAYERS, EXPERTS), -1, np.int32); self.owner = np.full(slots, -1, np.int32); self.stamp = np.zeros(slots, np.int64); self.clock = np.ones(1, np.int64)
+        self.where = np.full((LAYERS, EXPERTS), -1, np.int32); self.owner = np.full(slots, -1, np.int32); self.stamp = np.zeros(slots, np.int64); self.clock = np.full(1, 100, np.int64); self.use = np.zeros((3, LAYERS * EXPERTS), np.float32)
         self.io = cf.ThreadPoolExecutor(12); self.ahead = cf.ThreadPoolExecutor(1); self.due = {}; self.zero()
         self.all = self.core(0, slots); self.belts = [self.core(EXPERTS * b, EXPERTS * (b + 1)) for b in (0, 1)]
     @property
