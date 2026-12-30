@@ -162,6 +162,7 @@ class Maths(Qwen4ExpBatchInvariantForward):
 
 class Engine:
     def __init__(self, home=HOME, gb=4.0, draft=DRAFT, draft_bits=4):
+        mx.set_cache_limit(600_000_000)   # more spare memory makes reading slower, not faster
         ix = json.load(open(f"{home}/index.json")); self.model_path = ix["model"]
         self.cfg = c = TextConfig(**{**{k: v for k, v in ix["text_config"].items() if v is not None and k in TextConfig.__dataclass_fields__}, "ple_storage": {"manifest": f"{home}/table.json"}})
         self.pool = Pool(home, max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.lm = lm = LanguageModel(c)
@@ -199,7 +200,7 @@ class Engine:
         if belt:   # the last two layers are still on the belt: use them
             for i in (LAYERS - 2, LAYERS - 1):
                 e = np.flatnonzero(pool.where[i] < 0); pool.give(i, e, i % 2 * EXPERTS + e); pool.stamp[i % 2 * EXPERTS + e] = 1
-        return self.mixer(h[:, -1:]), mx.concatenate(seen, axis=-1) if seen else None
+        out = self.mixer(h[:, -1:]), mx.concatenate(seen, axis=-1) if seen else None; mx.eval(out[0], *out[1:] if seen else []); del h, seen; mx.clear_cache(); return out
     def close(self):
         if self.core: self.core.close(); self.core = None
         for f in self.pool.fd: os.close(f)

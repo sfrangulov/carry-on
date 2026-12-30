@@ -91,7 +91,7 @@ def chat(worker, effort):
             try: p = os.path.expanduser(line[6:].strip()); files += f"\n\n<file name=\"{os.path.basename(p)}\">\n{open(p, encoding='utf-8').read()}\n</file>"; print(f"Файл {os.path.basename(p)} уйдёт со следующим вопросом.")
             except (OSError, UnicodeDecodeError) as e: print(f"! не читается: {e}")
             continue
-        messages.append({"role": "user", "content": files.strip() + ("\n\n" if files else "") + line}); files = ""; out, gone = worker.ask(list(messages), effort=effort, limit=16384); text, think, was = "", "", ""
+        messages += ([{"role": "user", "content": files.strip()}] if files else []) + [{"role": "user", "content": line}]; files = ""; out, gone = worker.ask(list(messages), effort=effort, limit=16384); text, think, was = "", "", ""
         while True:
             try: kind, x = out.get()
             except KeyboardInterrupt: gone.set(); print(plain + "\n(прервано)"); break
