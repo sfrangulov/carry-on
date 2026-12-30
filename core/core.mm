@@ -357,7 +357,7 @@ const char* core_spent(Core* c) { static str s; s.clear(); std::vector<std::pair
 // the state: where to copy from and to
 void* core_part(Core* c, const char* what, int i) {
   str w(what); Layer& l = c->layer[i < 0 ? 0 : i]; Arg a{}; if (w == "S") a = l.S; else if (w == "conv") a = l.hist.at(size_t(c->ring - 3) * H * 2); else if (w == "K") a = l.K; else if (w == "V") a = l.V; else if (w == "IK") a = l.IK; else if (w == "BK") a = l.BK; else if (w == "ple") a = c->phist.at(size_t(c->pring - 9) * H * 2);
-  else if (w == "logits") a = c->logits; else if (w == "hidden") a = c->hidden; else if (w == "h") a = c->h; else if (w == "x") a = c->x; else if (w == "branch") a = c->branch; else if (w == "slots") a = c->slots; else if (w == "orouter") a = c->orouter; else if (w == "share") a = c->share; else return nullptr; return a.p();
+  else if (w == "logits") a = c->logits; else if (w == "guess") a = c->g.logits; else if (w == "hidden") a = c->hidden; else if (w == "h") a = c->h; else if (w == "x") a = c->x; else if (w == "branch") a = c->branch; else if (w == "slots") a = c->slots; else if (w == "orouter") a = c->orouter; else if (w == "share") a = c->share; else return nullptr; return a.p();
 }
 void core_begin(Core* c, int length, int room, const int64_t* before) { @autoreleasepool { c->ready.cb = nil; c->last_ids.clear(); c->before[0] = before[0]; c->before[1] = before[1]; c->L = 0; c->grow(room); c->L = length; c->kept = 0; c->ring = 3; c->pring = 9; } }
 // Between answers a long talk (over 16,384 tokens, 330 MB) lies in MLX only

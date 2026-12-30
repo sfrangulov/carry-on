@@ -334,17 +334,17 @@ class Engine:
         """Yields tokens. ids: the last 1 to 8 tokens of the text, not read yet; state: what read() made of the `length` tokens before them, past: those tokens.
         At the end the state holds self.length tokens: everything but the last token yielded.
         block: at most so many tokens a pass, 1: no proposals; pace: not more tokens a second than this, for a cool Mac; how: temperature, top_p, top_k, min_p."""
-        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); rng = np.random.default_rng(seed); past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
+        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); dice = Dice(seed); place = length + len(ids); draw = (lambda z, at: pick(z, dice, at, **how)) if how.get("temperature") else None; past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
         head = core.head and block > 1
         if head: t, h = self.tail if self.tail and self.tail[0] == past[-len(self.tail[0]):] else ([], np.zeros((1, 8192), np.uint16)); core.past_of_head(h, [*t[1:], ids[0]] if t else [])
         try:
-            z = core.step(ids, 0); keep = len(ids); b = pick(real(z[-1]), rng, **how); echo.add([b]); new = [*ids[1:], b]; done = 1; t = time.monotonic(); yield b
+            z = core.step(ids, 0); keep = len(ids); b = pick(real(z[-1]), dice, place, **how); place += 1; echo.add([b]); new = [*ids[1:], b]; done = 1; t = time.monotonic(); yield b
             while b not in stop and done < limit:
                 most = min(block, limit - done) - 1; prop = echo.say(most)
-                if head: mine, p = core.guess(new, 0 if len(prop) > self.trust else min(most, self.dare), self.sure); prop = prop if len(prop) > self.trust or prop and prop[:len(mine)] == mine else mine
+                if head: mine, p = core.guess(new, 0 if len(prop) > self.trust else min(most, self.dare), self.sure, draw, place); prop = prop if len(prop) > self.trust or prop and prop[:len(mine)] == mine else mine
                 z = core.step([b, *prop], keep); new = []
                 for j in range(len(prop) + 1):
-                    b = pick(real(z[j]), rng, **how); new.append(b)
+                    b = pick(real(z[j]), dice, place, **how); place += 1; new.append(b)
                     if b in stop or j == len(prop) or b != prop[j]: break
                 keep = len(new); self.passes += 1; self.took.append((len(prop) + 1, keep)); done += keep; echo.add(new, len(prop))
                 if pace: t = max(t + keep / pace, time.monotonic() - .5); time.sleep(max(0, t - time.monotonic()))
@@ -371,11 +371,24 @@ class Echo:
         return x[p:p + min(n, self.size)] if m >= self.need else []
 
 def real(a): return a.view(np.float16).astype(np.float32)
-def pick(z, rng, temperature=0.0, top_p=1.0, top_k=0, min_p=0.0):
-    if not temperature: return int(z.argmax())
+class Dice:
+    """One throw for every place in the text, known before the token is: the look-ahead head and the model use the same one, so a guess comes true far more often, and the answers keep exactly the model's distribution.
+    Gumbel's trick: the token with the largest log p + noise is drawn with probability p; the noise is a hash of the place and the token."""
+    def __init__(self, seed=None): self.key = np.random.SeedSequence(seed).generate_state(1, np.uint64)[0]
+    def noise(self, place, tokens):
+        with np.errstate(over="ignore"):
+            x = np.asarray(tokens, np.uint64) * np.uint64(0x9E3779B97F4A7C15) + (self.key ^ np.uint64(place) * np.uint64(0xD1342543DE82EF95))
+            for shift, by in ((30, 0xBF58476D1CE4E5B9), (27, 0x94D049BB133111EB)): x = (x ^ x >> np.uint64(shift)) * np.uint64(by)
+            x ^= x >> np.uint64(31)
+        return -np.log(-np.log(((x >> np.uint64(11)).astype(np.float64) + .5) * 2.0 ** -53))
+def allowed(z, temperature, top_p=1.0, top_k=0, min_p=0.0):
+    """The tokens that may be drawn and their chances."""
     m = z.max(); c = np.flatnonzero(z > m - 20 * temperature)
     if top_k and c.size > top_k: c = c[np.argpartition(-z[c], top_k - 1)[:top_k]]
-    c = c[np.argsort(-z[c], kind="stable")]; p = np.exp((z[c] - m).astype(np.float64) / temperature); p /= p.sum(); n = max(1, int((np.cumsum(p) - p < top_p).sum())); n = min(n, max(1, int((p >= min_p * p[0]).sum()))); return int(rng.choice(c[:n], p=p[:n] / p[:n].sum()))
+    c = c[np.argsort(-z[c], kind="stable")]; p = np.exp((z[c] - m).astype(np.float64) / temperature); p /= p.sum(); n = max(1, int((np.cumsum(p) - p < top_p).sum())); n = min(n, max(1, int((p >= min_p * p[0]).sum()))); return c[:n], p[:n] / p[:n].sum()
+def pick(z, dice, place, temperature=0.0, **how):
+    if not temperature: return int(z.argmax())
+    c, p = allowed(z, temperature, **how); return int(c[np.argmax(np.log(p) + dice.noise(place, c))])
 def core_of(engine):
     from core import Core
     return Core(engine)

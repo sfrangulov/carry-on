@@ -61,12 +61,14 @@ class Core:
         """The look-ahead head sees the end of what was read: the streams after the last layer and, for each token, the one that follows."""
         n = len(follow); emb = self.embed(np.array(follow)) if n else np.zeros((1, 2048), np.uint16)
         if self.l.core_past(self.c, ptr(streams), ptr(emb), n): self.check()
-    def guess(self, new, most, sure=0.0):
-        """new: the tokens that the last pass has settled. Up to `most` tokens that may follow, while the head believes in all of them together more than `sure`."""
+    def guess(self, new, most, sure=0.0, draw=None, place=0):
+        """new: the tokens that the last pass has settled. Up to `most` tokens that may follow, while the head believes in all of them together more than `sure`.
+        draw(logits, place): the throw of the dice that the model will use for the same place in the text."""
         p, out, all_ = C.c_float(), [], 1.0
         g = self.l.core_guess(self.c, (C.c_int * len(new))(*new), len(new), int(most > 0), C.byref(p))
         while g >= 0:
             all_ *= p.value
+            if draw: g = draw(real(self.view("guess", (248320,))), place + len(out)); all_ = 1.0   # how probable the drawn token is says little about whether both draw it
             if all_ < sure: break
             out.append(g)
             if len(out) >= most: break
