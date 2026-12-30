@@ -21,6 +21,7 @@ class Core:
         self.stat = np.zeros(8, np.float64); mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
         self.l.core_pool(self.c, pool.n, mem, size, ptr(pool.where), ptr(pool.owner), ptr(pool.stamp), ptr(pool.clock), ptr(pool.use), (C.c_int * 40)(*pool.fd), ptr(self.stat), 6)
         self.l.core_ready(self.c, (C.c_int * len(engine.eyes))(*engine.eyes), len(engine.eyes)); self.check(); self.V = engine.cfg.vocab_size
+    def close(self): self.l.core_free(self.c); self.c = None
     def check(self):
         e = self.l.core_error(self.c).decode()
         if e: raise RuntimeError(e)

@@ -195,10 +195,14 @@ class Engine:
                 s = np.concatenate([np.array(q).reshape(-1, 8) for q in sw._seen]); sw._belt, sw._seen = None, []; pool.now += 1; pool.keep(i, side, s)
             if i in self.eyes: seen.append(self.mixer(h[:, -want:])); mx.eval(seen[-1])
             if tick: tick(i, h)
+        if T == 0: raise ValueError("nothing to read")
         if belt:   # the last two layers are still on the belt: use them
             for i in (LAYERS - 2, LAYERS - 1):
                 e = np.flatnonzero(pool.where[i] < 0); pool.give(i, e, i % 2 * EXPERTS + e); pool.stamp[i % 2 * EXPERTS + e] = 1
         return self.mixer(h[:, -1:]), mx.concatenate(seen, axis=-1) if seen else None
+    def close(self):
+        if self.core: self.core.close(); self.core = None
+        for f in self.pool.fd: os.close(f)
     def step(self, ids, state):
         """One pass over 1 to 8 tokens by MLX: the judge of the Metal core (core.py), which does the same several times faster."""
         V, pool = self.V, self.pool; a = np.asarray(ids, np.int64)[None]; h = mx.tile(self.embed(a), (1, 1, self.cfg.hc_count)); a = mx.array(a); seen = []
@@ -207,31 +211,45 @@ class Engine:
             if i in self.eyes: seen.append(V._hyper_connection(self.mixer, h))
         return V._hyper_connection(self.mixer, h), mx.concatenate(seen, axis=-1) if seen else None
     def logits(self, hidden): return self.V._linear(self.lm.lm_head, hidden)[0].astype(mx.float32)
-    def write(self, hidden, seen, state, length, limit=512, stop=(), block=6, sure=.65, seed=None, **how):
-        """Yields tokens. hidden, seen: what read() returned; length: tokens already in the state. After the end the state holds self.length tokens:
-        everything but the last token yielded. block: at most so many tokens a pass; 1: the draft stays out."""
-        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); rng = np.random.default_rng(seed); keep = 0; b = pick(np.array(self.logits(hidden))[-1], rng, **how); done = 1; self.passes = 0; self.took = []; self.draft_ms = 0.0
-        dc = self.draft.make_cache() if self.draft and block > 1 else None; wait = 0; gain = 1.0
+    def write(self, ids, seen, state, length, limit=512, stop=(), block=6, sure=.65, seed=None, **how):
+        """Yields tokens. ids: the last 1 to 8 tokens of the text, not read yet; state, seen: what read() made of the `length` tokens before them.
+        At the end the state holds self.length tokens: everything but the last token yielded. block: at most so many tokens a pass; 1: the draft stays out."""
+        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); rng = np.random.default_rng(seed); self.passes, self.took, self.draft_ms, self.trail = 0, [], 0.0, []; keep = 0
+        dc = self.draft.make_cache() if self.draft and block > 1 and seen is not None else None; turn = Turns(bool(dc))
         if dc:
             for c in dc: c.offset = length - seen.shape[1]
             seen = [seen]
         try:
+            z = core.step(ids, 0); keep = len(ids); b = pick(real(z[-1]), rng, **how); done = 1
+            if self.draft: self.trail.append(core.taps(keep))
+            if dc: seen += self.trail
             yield b
             while b not in stop and done < limit:
-                prop = []; n = min(block, limit - done)
-                if dc and wait == 0 and n > 1:
-                    t = time.perf_counter(); c = Sure(); p = self.draft.draft_block(b, mx.concatenate(seen, axis=1)[:, -(self.draft.config.sliding_window - 1):] if len(seen) > 1 else seen[0], dc, n, c); q = mx.stack(c.p); mx.eval(p, q); seen = []
-                    good = int((np.cumprod(np.array(q)) >= sure).sum()); prop = np.array(p)[0, :good].tolist(); self.draft_ms += 1000 * (time.perf_counter() - t)
+                t = time.perf_counter(); prop = []; n = min(block, limit - done)
+                if turn.draft and n > 1:
+                    c = Sure(); p = self.draft.draft_block(b, mx.concatenate(seen, axis=1)[:, -(self.draft.config.sliding_window - 1):] if len(seen) > 1 else seen[0], dc, n, c); q = mx.stack(c.p); mx.eval(p, q); seen = []
+                    prop = np.array(p)[0, :int((np.cumprod(np.array(q)) >= sure).sum())].tolist(); self.draft_ms += 1000 * (time.perf_counter() - t)
                 z = core.step([b, *prop], keep); new = []
                 for j in range(len(prop) + 1):
                     b = pick(real(z[j]), rng, **how); new.append(b)
                     if b in stop or j == len(prop) or b != prop[j]: break
                 keep = len(new); self.passes += 1; self.took.append((len(prop) + 1, keep)); done += keep
-                if dc:   # the draft costs time too: when it hardly ever guesses, it rests
-                    seen.append(core.taps(keep)); wait = max(0, wait - 1)
-                    if wait == 0 and len(prop) + 1 >= keep: gain = .9 * gain + .1 * (keep - 1); wait = 24 if gain < .15 else 0; gain = max(gain, .3) if wait else gain
-                yield from new
+                if self.draft: self.trail.append(core.taps(keep))
+                if dc: seen.append(self.trail[-1])
+                turn.passed(time.perf_counter() - t, keep); yield from new
         finally: self.length = core.end(state, keep)
+
+class Turns:
+    """Does the draft pay? Both ways are timed on the text at hand; the quicker one writes on, the other gets another chance later and later."""
+    def __init__(self, able): self.able, self.draft, self.cost, self.left, self.rest, self.trial, self.t, self.n = able, able, {}, 10, 48, True, 0.0, 0
+    def passed(self, seconds, tokens):
+        if not self.able: return
+        self.t += seconds; self.n += tokens; self.left -= 1
+        if self.left: return
+        self.cost[self.draft] = self.t / self.n; self.t = self.n = 0
+        if self.trial and len(self.cost) < 2: self.draft = not self.draft; self.left = 6
+        elif self.trial: best = min(self.cost, key=self.cost.get); self.rest = min(384, self.rest * 2); self.draft, self.trial, self.left = best, False, self.rest
+        else: self.draft, self.trial, self.left = not self.draft, True, 6
 
 class Sure:
     """The draft's own certainty for every token of a block."""

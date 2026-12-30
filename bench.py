@@ -11,7 +11,7 @@ if __name__ == "__main__":
     for name in sys.argv[4:] or TASKS:
         ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": TASKS[name]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False); first = None
         for b in blocks:
-            st = e.fresh(); h, s = e.read(ids, st); out = []; g = e.write(h, s, st, len(ids), N, stop, b); out.append(next(g)); e.core.stat[:] = 0; t = time.time(); out += list(g); w = time.time() - t; q = dict(zip(e.core.STAT, e.core.stat)); n, p = len(out) - 1, max(1, e.passes); first = first or out
+            st = e.fresh(); _, s = e.read(ids[:-4], st); out = []; g = e.write(ids[-4:], s, st, len(ids) - 4, N, stop, b); out.append(next(g)); e.core.stat[:] = 0; t = time.time(); out += list(g); w = time.time() - t; q = dict(zip(e.core.STAT, e.core.stat)); n, p = len(out) - 1, max(1, e.passes); first = first or out
             same = next((i for i, (x, y) in enumerate(zip(out, first)) if x != y), None); used = os.popen(f"footprint -p {os.getpid()} 2>/dev/null | grep -m1 -o 'Footprint: [0-9.]* [GM]B'").read().strip()
             print(f"{name:5} block {b}: {n / w:5.1f} tok/s | {n / p:.2f} tokens a pass of {np.mean([k for k, _ in e.took]):.2f} | {1000 * w / p:.0f} ms a pass: GPU {(q['gpu_ms'] - q['wait_ms']) / p:.0f}, SSD {q['wait_ms'] / p:.0f}, draft {e.draft_ms / p:.1f} | {q['missed'] * dream.EXPERT / 1e6 / n:.0f} MB a token | {used} | {'same text' if same is None else f'differs at {same}'}", flush=True)
         if "TEXT" in os.environ: print("   ", tok.decode(first)[:600].replace("\n", " / "), flush=True)

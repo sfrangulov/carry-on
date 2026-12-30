@@ -1,0 +1,108 @@
+"""One conversation partner on top of the engine: chat template, saved states (nothing is read twice), thoughts, answers and tool calls apart.
+Texts whose state is worth keeping lie in ~/.cache/dream-engine/states: token numbers and numbers of the model, on this Mac only."""
+import copy, hashlib, json, os, time
+import mlx.core as mx, numpy as np
+from mlx_lm.tool_parsers import qwen3_coder
+from mlx_vlm.models.cache import ArraysCache
+from transformers import AutoTokenizer
+import dream
+
+STATES = os.path.expanduser("~/.cache/dream-engine/states")
+
+class Saved:
+    """The model's state after a text, so that the text need not be read again."""
+    def __init__(self, ids, state, seen): self.ids, self.state, self.seen, self.at = list(ids), copied(state), seen, time.time()
+def copied(state):   # other array objects over the same memory: MLX copies on write
+    out = []
+    for c in state:
+        d = copy.copy(c); f = lambda x: x[...] if isinstance(x, mx.array) else x
+        if isinstance(d, ArraysCache): d.cache = [f(x) for x in c.cache]
+        else: d.__dict__.update({k: f(v) for k, v in c.__dict__.items()})
+        out.append(d)
+    return out
+
+class Talk:
+    KEEP, DISK, LONG = 4, 6e9, 1500   # states in memory; bytes on the disk; shorter texts are not worth a file
+    def __init__(self, gb=4.0, save=True, home=dream.HOME, draft=dream.DRAFT):
+        self.e = e = dream.Engine(home, gb, draft if draft and os.path.isdir(draft) else None); self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
+        self.stop = {i("<|im_end|>"), i("<|endoftext|>")}; self.start, self.think, self.unthink, self.tool, self.untool = (i(x) for x in ("<|im_start|>", "<think>", "</think>", "<tool_call>", "</tool_call>")); os.makedirs(STATES, exist_ok=True)
+        try: self.how = {k: v for k, v in json.load(open(f"{e.model_path}/generation_config.json")).items() if k in ("temperature", "top_p", "top_k")}
+        except OSError: self.how = dict(temperature=1.0, top_p=.95, top_k=20)
+    def close(self): self.kept = []; self.e.close()
+    # ---- saved states
+    def remember(self, ids, state, seen, disk=False):
+        self.kept = [k for k in self.kept if k.ids != list(ids)][-(self.KEEP - 1):] + [Saved(ids, state, seen)]
+        if disk and self.save and len(ids) >= self.LONG:
+            a = np.array(ids, np.int32); path = f"{STATES}/{hashlib.sha256(a.tobytes()).hexdigest()[:24]}"
+            if not os.path.exists(path + ".safetensors"):
+                T = {"seen": seen} if seen is not None else {}; ratio = {}
+                for i, c in enumerate(state):
+                    for j, x in enumerate(c.cache if isinstance(c, ArraysCache) else c.state):
+                        if isinstance(x, mx.array): T[f"{i}.{j}"] = mx.contiguous(x)
+                        elif x is not None: ratio[f"{i}.{j}"] = x
+                mx.save_safetensors(path + ".part.safetensors", T, {"plain": json.dumps(ratio), "model": self.e.model_path}); a.tofile(path + ".ids"); os.rename(path + ".part.safetensors", path + ".safetensors"); self.tidy()
+    def tidy(self):
+        f = sorted((os.path.getmtime(p), os.path.getsize(p), p) for p in (f"{STATES}/{x}" for x in os.listdir(STATES)) if p.endswith(".safetensors")); total = sum(x[1] for x in f)
+        for _, n, p in f[:-1]:
+            if total <= self.DISK: break
+            os.remove(p); os.path.exists(q := p.replace(".safetensors", ".ids")) and os.remove(q); total -= n
+    def recall(self, ids):
+        """The longest text already read that this one starts with."""
+        a = np.array(ids, np.int32); best = max((k for k in self.kept if len(k.ids) < len(ids) and k.ids == ids[:len(k.ids)]), key=lambda k: len(k.ids), default=None); n = len(best.ids) if best else 0; path = None
+        for f in os.listdir(STATES):
+            if f.endswith(".ids") and n < (m := os.path.getsize(f"{STATES}/{f}") // 4) < len(a) and os.path.exists(p := f"{STATES}/{f[:-4]}.safetensors") and np.array_equal(np.fromfile(f"{STATES}/{f}", np.int32), a[:m]): n, path = m, p
+        if path:
+            T, meta = mx.load(path, return_metadata=True)
+            if meta.get("model") == self.e.model_path:
+                plain = json.loads(meta["plain"]); state = self.e.fresh(); os.utime(path)
+                for i, c in enumerate(state):
+                    v = [T.get(f"{i}.{j}", plain.get(f"{i}.{j}")) for j in range(len(c.cache) if isinstance(c, ArraysCache) else 6)]
+                    if isinstance(c, ArraysCache): c.cache = v
+                    else: c.state = tuple(v)
+                seen = T.get("seen"); mx.eval(list(T.values())); self.kept = self.kept[-(self.KEEP - 1):] + [Saved(ids[:n], state, seen)]; best = self.kept[-1]
+        return (list(best.ids), copied(best.state), best.seen) if best else ([], self.e.fresh(), None)
+    # ---- an answer
+    def prompt(self, messages, tools=None, effort="high"):
+        ms = []
+        for m in messages:
+            m = {k: v for k, v in m.items() if v is not None}
+            if isinstance(m.get("content"), list): m["content"] = "".join(p.get("text", "") for p in m["content"] if p.get("type") in ("text", "input_text"))
+            m.setdefault("content", "")
+            if m.get("tool_calls"): m["tool_calls"] = [{**c, "function": {**c["function"], "arguments": json.loads(a or "{}") if isinstance(a := c["function"].get("arguments"), str) else a or {}}} for c in m["tool_calls"]]
+            ms.append(m)
+        return self.tok.encode(self.tok.apply_chat_template(ms, tools=tools or None, tokenize=False, add_generation_prompt=True, reasoning_effort=effort), add_special_tokens=False)
+    def answer(self, ids, limit=4096, tools=None, tick=None, block=6, seed=None, **how):
+        """Yields (kind, text): "think", "text", "tool" (a dict), last "end" with the figures. how: temperature, top_p, top_k, min_p; the model's own values by default."""
+        e = self.e; t0 = time.time(); cut = max(len(ids) - 8, len(ids) - 1 - ids[::-1].index(self.start) if self.start in ids else 0) if len(ids) > 8 else 1; cut = max(1, min(cut, len(ids) - 1)); had, state, seen = self.recall(ids[:cut + 1]); new = ids[len(had):cut]
+        if new:
+            _, s = e.read(new, state, (lambda i, h: tick((i + 1) / dream.LAYERS)) if tick else None); seen = s if seen is None or s is None else mx.concatenate([seen, s], axis=1)[:, -2047:]; mx.eval(seen if seen is not None else []); self.remember(ids[:cut], state, seen, disk=True)
+        t1 = time.time(); out = []; kind = "think" if ids[-1] == self.think else "text"; say = Speaker(self.tok); reason = "length"; call = []; first = None
+        for b in e.write(ids[cut:], seen, state, cut, limit, self.stop, block, seed=seed, **{**self.how, **how}):
+            first = first or time.time(); out.append(b)
+            if b in self.stop: reason = "stop"; break
+            if kind == "tool":
+                if b == self.untool:
+                    try: c = qwen3_coder.parse_tool_call(self.tok.decode(call), tools); yield "tool", c
+                    except (ValueError, KeyError): yield "text", self.tok.decode([self.tool, *call, b])
+                    kind = "text"; call = []
+                else: call.append(b)
+                continue
+            if b in (self.think, self.unthink, self.tool):
+                if s := say.rest(): yield kind, s
+                kind = {self.think: "think", self.unthink: "text", self.tool: "tool"}[b]; continue
+            if s := say(b): yield kind, s
+        if s := say.rest(): yield kind if kind != "tool" else "text", s
+        if self.untool in out and reason == "stop": reason = "tool"
+        full = (ids + out)[:e.length]; self.remember(full, state, mx.concatenate([seen, *e.trail], axis=1)[:, -2047:] if seen is not None else None)
+        w = time.time() - (first or t1); yield "end", dict(reason=reason, prompt=len(ids), known=len(had), written=len(out), read_s=round(t1 - t0, 2), first_s=round((first or t1) - t0, 2), per_s=round((len(out) - 1) / w, 1) if w > 0 and len(out) > 1 else None, a_pass=round((len(out) - 1) / max(1, e.passes), 2))
+
+class Speaker:
+    """Tokens to text, a letter at a time whole."""
+    def __init__(self, tok): self.tok, self.ids, self.said = tok, [], 0
+    def __call__(self, b):
+        self.ids.append(b); s = self.tok.decode(self.ids)
+        if s.endswith("\ufffd"): return ""
+        out = s[self.said:]; self.said = len(s)
+        if s.endswith("\n") or len(self.ids) > 200: self.ids, self.said = [], 0
+        return out
+    def rest(self): s = self.tok.decode(self.ids)[self.said:]; self.ids, self.said = [], 0; return s

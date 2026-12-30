@@ -190,6 +190,7 @@ Core* core_new(const char* source, const char* mlxlib) {
     c->mlx = [c->dev newLibraryWithURL:[NSURL fileURLWithPath:@(mlxlib)] error:&e]; if (!c->mlx) c->error = "no MLX kernels"; return c;
   }
 }
+void core_free(Core* c) { @autoreleasepool { { std::lock_guard<std::mutex> k(c->mu); c->stop = true; } c->cv.notify_all(); for (auto& t : c->threads) t.join(); [c->queue removeResidencySet:c->home]; [c->home endResidency]; [c->home removeAllAllocations]; [c->home commit]; delete[] c->pending; delete c; } }
 const char* core_error(Core* c) { return c->error.c_str(); }
 void core_memory(Core* c, const char* names, void* p, size_t n, const size_t* offs) {   // one block of memory with many weights: names separated by newlines
   @autoreleasepool { Arg b = c->wrap(p, n); str s(names); size_t at = 0, i = 0; while (at < s.size()) { size_t e = s.find('\n', at); if (e == str::npos) e = s.size(); c->weights[s.substr(at, e - at)] = b.at(offs[i++]); at = e + 1; } }
