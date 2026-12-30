@@ -8,7 +8,7 @@ Reading uses mlx-vlm's layers; the pool, the ride, the loop and the Metal core t
 
   dream.py pack MODEL OUT      MLX build of the model -> files laid out for this engine
 """
-import concurrent.futures as cf, fcntl, glob, json, mmap, os, struct, sys, time
+import concurrent.futures as cf, ctypes, fcntl, glob, json, mmap, os, struct, sys, time
 import mlx.core as mx, mlx.nn as nn, numpy as np
 from mlx_vlm.models.cache import ArraysCache
 from mlx_vlm.models.qwen4_exp import language, ple_storage
@@ -108,15 +108,20 @@ class Pool:
     """Slots for experts, shared by the SSD (writes) and the GPU (reads). Slots 0..511 double as the belt for reading."""
     BELT = 2 * EXPERTS
     def __init__(self, home, slots):
+        self.fd = [os.open(f"{home}/experts/{i:02d}.bin", os.O_RDONLY) for i in range(LAYERS)]
+        for f in self.fd: fcntl.fcntl(f, fcntl.F_NOCACHE, 1)
+        self.clock = np.full(1, 100, np.int64); self.use = np.zeros((3, LAYERS * EXPERTS), np.float32); self.io = cf.ThreadPoolExecutor(12); self.ahead = cf.ThreadPoolExecutor(1); self.zero(); self.take(slots)
+    def take(self, slots):
         self.n = slots; assert slots >= self.BELT + 256
         raw = [mx.zeros((slots, *d), mx.uint32 if k == "weight" else mx.uint16) for d, (_, k) in zip(DIMS, PARTS)]; mx.eval(raw)
         self.mem = [np.array(r, copy=False) for r in raw]; self.arrays = [r if k == "weight" else r.view(mx.float16) for r, (_, k) in zip(raw, PARTS)]; mx.eval(self.arrays); self.raw = raw
-        self.fd = [os.open(f"{home}/experts/{i:02d}.bin", os.O_RDONLY) for i in range(LAYERS)]
-        for f in self.fd: fcntl.fcntl(f, fcntl.F_NOCACHE, 1)
         self.bytes = [memoryview(m).cast("B") for m in self.mem]
-        self.where = np.full((LAYERS, EXPERTS), -1, np.int32); self.owner = np.full(slots, -1, np.int32); self.stamp = np.zeros(slots, np.int64); self.clock = np.full(1, 100, np.int64); self.use = np.zeros((3, LAYERS * EXPERTS), np.float32)
-        self.io = cf.ThreadPoolExecutor(12); self.ahead = cf.ThreadPoolExecutor(1); self.zero()
+        self.where = np.full((LAYERS, EXPERTS), -1, np.int32); self.owner = np.full(slots, -1, np.int32); self.stamp = np.zeros(slots, np.int64)
         self.all = self.core(0, slots); self.belts = [self.core(EXPERTS * b, EXPERTS * (b + 1)) for b in (0, 1)]
+    def let_go(self): self.mem = self.arrays = self.raw = self.bytes = self.all = self.belts = None; mx.clear_cache()
+    def fill(self):
+        """The most wanted experts into an empty pool."""
+        w = self.worth(); e = np.argsort(-w, kind="stable")[:self.n]; e = e[w[e] > 0]; s = np.arange(self.n - e.size, self.n); list(self.io.map(self.whole, [(int(x) // EXPERTS, int(x) % EXPERTS, int(p)) for x, p in zip(e, s)])); self.where.reshape(-1)[e] = s; self.owner[s] = e
     @property
     def now(self): return int(self.clock[0])
     @now.setter
@@ -181,12 +186,19 @@ class Maths(Qwen4ExpBatchInvariantForward):
         return x, h, w, i, s, mx.sigmoid(self._linear(m.shared_expert_gate, x)) * self._feed_forward(m.shared_expert, x)
     def back(self, core, x, h, w, slots, s, shared): return self._inject((self._switch_glu(core, x, slots) * s[..., None]).sum(axis=-2) + shared, h, w)
 
+RAM = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9; LIBC = ctypes.CDLL(None)
+def sysctl(name): v, n = ctypes.c_int(0), ctypes.c_size_t(4); LIBC.sysctlbyname(name.encode(), ctypes.byref(v), ctypes.byref(n), None, 0); return v.value
+def spare(): return (sysctl("kern.memorystatus_level") / 100 - .3) * RAM   # gigabytes to take before less than 30% of the memory is left for others; below 0: to give back
+def tight(): return sysctl("kern.memorystatus_vm_pressure_level") > 1   # macOS itself says that memory is short
+
 class Engine:
-    home = float(os.environ.get("HOME_RULE", 0.09))   # how much of the experts' say may be missing in a layer rather than waited for, see choose() in core.mm; 0: every expert is waited for, bit for bit the model
+    QUICK = 0.09   # the setting for `--quick`
+    home = float(os.environ.get("HOME_RULE", 0))   # how much of the experts' say may be missing in a layer rather than waited for, see choose() in core.mm; 0: every expert is waited for, bit for bit the model
     dare, sure = int(os.environ.get("DARE", 1)), float(os.environ.get("SURE", .3))   # how many tokens the look-ahead head may propose, and how sure it must be of all of them together
     trust = int(os.environ.get("TRUST", 3))   # an echo longer than this needs no word of the head
     def __init__(self, home=HOME, gb=4.0):
-        mx.set_cache_limit(600_000_000)   # more spare memory makes reading slower, not faster
+        """gb: memory for experts; 0: flexible, from 4 to 8 GB by what the Mac has to spare, less when it runs short."""
+        self.flexible = not gb; gb = gb or min(8, max(4, spare() - 2)); mx.set_cache_limit(600_000_000)   # more spare memory makes reading slower, not faster
         ix = json.load(open(f"{home}/index.json")); self.model_path = ix["model"]
         self.cfg = c = TextConfig(**{**{k: v for k, v in ix["text_config"].items() if v is not None and k in TextConfig.__dataclass_fields__}, "ple_storage": {"manifest": f"{home}/table.json"}})
         self.pool = Pool(home, max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.lm = lm = LanguageModel(c)
@@ -195,6 +207,16 @@ class Engine:
         nn.quantize(lm, group_size=64, bits=4, class_predicate=lambda p, x: isinstance(x, nn.Linear) and ({"group_size": 64, "bits": 8} if p.endswith(("mlp.gate", "shared_expert_gate")) else True))
         self.dense, self.names, self.offsets, w = one_block(f"{home}/dense.safetensors"); lm.load_weights(w); lm.eval(); mx.eval(lm.parameters()); self.layers, self.mixer = lm.model.layers, lm.model.hyper_connection_mixer
         self.V = Maths(); self.core = self.tail = None; self.head = one_block(f"{home}/head.safetensors")[:3] if os.path.exists(f"{home}/head.safetensors") else None; mx.clear_cache()
+    def resize(self, gb):
+        """Another size of the pool, also in the middle of an answer: with every expert waited for, the text does not depend on it."""
+        if self.core: self.core.rest()
+        self.pool.let_go(); self.pool.take(max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.pool.fill()
+        if self.core: self.core.pool(self.pool)
+    def fit(self, tokens=0, writing=False):
+        """Give memory back when others need it, take more when nobody does. tokens: how many are about to be read, 45 KB each."""
+        if not self.flexible: return
+        have = self.pool.n * EXPERT / 1e9; t = tight(); want = min(8, max(3, have / 2)) if t else min(8, max(4, have + spare() - tokens * 45e-6))
+        if want < have - .7 or want > have + 1 and not writing and not t: self.resize(want)
     def fresh(self): return [ArraysCache(size=4 if "ple" in l else 2) if l.is_linear else QSAKVCache() for l in self.layers]
     def read(self, ids, state, tick=None):
         """The text goes through the model; returns the last hidden row."""
@@ -246,6 +268,7 @@ class Engine:
                     if b in stop or j == len(prop) or b != prop[j]: break
                 keep = len(new); self.passes += 1; self.took.append((len(prop) + 1, keep)); done += keep; echo.add(new, len(prop))
                 if pace: t = max(t + keep / pace, time.monotonic() - .5); time.sleep(max(0, t - time.monotonic()))
+                if self.passes % 32 == 0: self.fit(writing=True)
                 yield from new
         finally: self.length = core.end(state, keep)
 

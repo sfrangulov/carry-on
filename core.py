@@ -31,6 +31,7 @@ class Core:
     def pool(self, pool, threads=0):
         mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
         self.l.core_pool(self.c, pool.n, mem, size, ptr(pool.where), ptr(pool.owner), ptr(pool.stamp), ptr(pool.clock), ptr(pool.use), (C.c_int * 40)(*pool.fd), ptr(self.stat), threads)
+    def rest(self): self.l.core_rest(self.c)   # the pool's memory may go; pool() brings another
     def ease(self, e): a = np.zeros(8, np.float32); a[:len(e)] = e; self.l.core_ease(self.c, ptr(a))
     def close(self): self.l.core_free(self.c); self.c = None
     def check(self):

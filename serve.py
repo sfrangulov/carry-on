@@ -105,8 +105,8 @@ def chat(worker, effort):
         messages.append({"role": "assistant", "content": text, **({"reasoning_content": think} if think else {})})
 
 if __name__ == "__main__":
-    a = argparse.ArgumentParser(prog="dream", description=__doc__); a.add_argument("mode", choices=["chat", "serve"]); a.add_argument("--port", type=int, default=8765); a.add_argument("--pace", type=float, default=0, help="not more tokens a second than this: the Mac stays cooler"); a.add_argument("--gb", type=float, default=4.0, help="memory for experts: 4 is calm, 6 is quicker"); a.add_argument("--idle", type=float, default=15, help="minutes without work before the model leaves the memory, 0: never"); a.add_argument("--no-think", action="store_true"); a.add_argument("--no-save", action="store_true", help="do not keep states of long texts on the disk"); o = a.parse_args()
-    w = Worker(gb=o.gb, save=not o.no_save, pace=o.pace); w.idle = o.idle
+    a = argparse.ArgumentParser(prog="dream", description=__doc__); a.add_argument("mode", choices=["chat", "serve"]); a.add_argument("--port", type=int, default=8765); a.add_argument("--pace", type=float, default=0, help="not more tokens a second than this: the Mac stays cooler"); a.add_argument("--gb", type=float, default=0, help="memory for experts, 1.4 to 8; by default flexible: 4 to 8 GB by what the Mac has to spare"); a.add_argument("--quick", action="store_true", help="do not wait for experts with a small say: quicker, and the answers differ a little from the exact model"); a.add_argument("--idle", type=float, default=15, help="minutes without work before the model leaves the memory, 0: never"); a.add_argument("--no-think", action="store_true"); a.add_argument("--no-save", action="store_true", help="do not keep states of long texts on the disk"); o = a.parse_args()
+    w = Worker(gb=o.gb, save=not o.no_save, pace=o.pace, quick=o.quick); w.idle = o.idle
     if o.mode == "chat": chat(w, "off" if o.no_think else "high")
     else:
         Api.worker = w; s = ThreadingHTTPServer(("127.0.0.1", o.port), Api); s.daemon_threads = True; print(f"● http://127.0.0.1:{o.port}/v1  model {NAME}", flush=True)
