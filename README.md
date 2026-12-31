@@ -6,7 +6,7 @@ S. Frangulov. Version of 31 December 2026. Code: [github.com/sfrangulov/carry-on
 
 ## Abstract
 
-This work studies how mixture-of-experts language models can run on personal computers whose memory is smaller than the weights of the model. The aim is to run Qwen4-35B-A3B (32.2 GB in 4 bits) on an Apple M2 Pro with 16 GB of unified memory without skipping experts or changing the result of the computation. A dedicated engine is proposed. Frequently used experts stay in a pool of limited size, the others are read from the SSD during the pass. The GPU receives one sequence of commands for the whole pass and keeps computing while data arrive. Speculative decoding speeds up generation further. With a 4 GB pool the engine takes 6.0 GB of memory and generates 38 to 44 tokens per second, with an 8 GB pool 57 to 77. On the same computer llama.cpp reached 7 to 9 tokens per second. For any pool size and any order of loading the results are identical to the bit. It is also shown that moving a small part of the layers from 4 to 8 bits lowers perplexity by 13–20% for 0.17 GB of additional memory, yet no statistically significant gain was found on task benchmarks. All measurements were made on one computer.
+This work studies how mixture-of-experts language models can run on personal computers whose memory is smaller than the weights of the model. The aim is to run Qwen4-35B-A3B (32.2 GB in 4 bits) on an Apple M2 Pro with 16 GB of unified memory without skipping experts or changing the result of the computation. A dedicated engine is proposed. Frequently used experts stay in a pool of limited size, the others are read from the SSD during the pass. The GPU receives one sequence of commands for the whole pass and keeps computing while data arrive. Speculative decoding speeds up generation further. With a 4 GB pool the engine takes 6.0 GB of memory and generates 38 to 44 tokens per second, with an 8 GB pool 57 to 77. On the same computer llama.cpp reached 7 to 9 tokens per second. For any pool size and any order of loading the results are identical to the bit. It is also shown that moving a small part of the layers from 4 to 8 bits lowers perplexity by 13–20% for 0.17 GB of additional memory, yet no statistically significant gain was found on three task benchmarks (on IFEval 75.0% against 70.5% of the prompts, p = 0.20). All measurements were made on one computer.
 
 **Keywords:** large language models, mixture of experts, limited memory, weight offloading to SSD, speculative decoding, quantization, Apple Silicon, Metal.
 
@@ -91,7 +91,7 @@ In the `--quick` mode a missing expert is skipped if the square root of the sum 
 
 **Perplexity.** The text is divided into fragments of 1,024 tokens and the second half of each is scored. Lower is better.
 
-**Tasks.** HumanEval [11] (164 tasks), the first 100 questions of GSM8K [12] and the first 200 prompts of IFEval [13]. Deterministic choice of the token, no reasoning. 95% Wilson confidence intervals are given. Variants were compared on the same tasks with the exact McNemar test.
+**Tasks.** HumanEval [11] (164 tasks), the first 100 questions of GSM8K [12] and the first 200 prompts of IFEval [13]. Deterministic choice of the token, no reasoning. 95% Wilson confidence intervals are given. Variants were compared on the same tasks with the exact McNemar test. The IFEval judge has a random component. Its seed is fixed, another seed shifts a count by one or two.
 
 ## 3. Results
 
@@ -168,8 +168,10 @@ Enlarging the pool from 4 to 8 GB reduces the number of misses about threefold. 
 | Russian, article on tea, 5 fragments | verification | 9.20 | 7.38 | |
 | English, article on lighthouses, 5 fragments | verification | 8.14 | 6.84 | |
 | Python, 5 fragments | verification | 1.826 | 1.591 | |
+| Russian, article on tea, fixed revision, 5 fragments | repetition | 11.33 | 9.17 | |
+| English, article on lighthouses, fixed revision, 4 fragments | repetition | 9.93 | 8.19 | |
 
-On the verification texts perplexity fell by 13–20%. With the original weights the independent implementation in mlx-vlm gave 8.18 on three fragments of the first text and Carry-on 8.33. The high perplexity therefore comes from the weights and not from an error in the engine.
+On the verification texts perplexity fell by 13–20%. The repetition uses the same articles at fixed revisions, which `studies/weights_texts.py` downloads. Their text was extracted in another way, so the absolute values differ, while the drop is close: 19% and 18%. The result on Python was reproduced exactly. With the original weights the independent implementation in mlx-vlm gave 8.18 on three fragments of the first text and Carry-on 8.33. The high perplexity therefore comes from the weights and not from an error in the engine.
 
 **Table 7.** Separate groups of layers moved to 8 bits, Russian text, 3 fragments, initial value 8.33
 
@@ -196,9 +198,9 @@ The share of Russian words that mix Cyrillic and Latin letters changed together 
 |---|---|---|---|
 | HumanEval | 153 of 164, 93.3% (88.4–96.2) | 154 of 164, 93.9% (89.1–96.7) | 149 of 164, 90.9% (85.5–94.4) |
 | GSM8K | 96 of 100 (90.2–98.4) | 96 of 100 (90.2–98.4) | 97 of 100 (91.5–99.0) |
-| IFEval | 140 of 200, 70.0% (63.3–75.9) | measurement in progress | 146 of 200, 73.0% (66.5–78.7) |
+| IFEval | 141 of 200, 70.5% (63.8–76.4) | 150 of 200, 75.0% (68.6–80.5) | 147 of 200, 73.5% (67.0–79.1) |
 
-**Quantization.** On HumanEval the new weights corrected 6 answers and spoiled 5 (p = 1.00), on GSM8K they corrected 3 and spoiled 3 (p = 1.00). The measurement on IFEval is in progress. The clear drop in perplexity thus did not lead to a measurable gain on these benchmarks.
+**Quantization.** On HumanEval the new weights corrected 6 answers and spoiled 5 (p = 1.00), on GSM8K they corrected 3 and spoiled 3 (p = 1.00), on IFEval they corrected 24 and spoiled 15 (p = 0.20). The gain of 4.5 percentage points on IFEval is in the expected direction but not significant with this sample.
 
 **Approximate mode.** On HumanEval it was compared with an earlier version of the exact mode (152 of 164): 1 answer corrected, 4 spoiled (p = 0.38). On GSM8K 2 answers were corrected and 1 spoiled (p = 1.00), on IFEval 19 were corrected and 13 spoiled (p = 0.38). There are no significant differences, but the samples are too small to conclude that the modes are equivalent.
 
@@ -276,7 +278,7 @@ The gain in speed comes mostly from less idle time. A pass of one token keeps th
 
 The experiments with expert prediction showed that the upper bound of a gain is worth estimating before development. A simulation with perfect predictions gave a bound of 22%, which made further training of the network pointless.
 
-Bitwise agreement and closeness to float32 confirm that the computation is correct but say nothing about the quality of the weights. The flaws of the original quantization were found only by comparison with another build. At the same time the 13–20% drop in perplexity did not show in task benchmarks. On HumanEval and GSM8K the original weights already solve 93–96%, so these benchmarks hardly separate the variants. Both are also in English.
+Bitwise agreement and closeness to float32 confirm that the computation is correct but say nothing about the quality of the weights. The flaws of the original quantization were found only by comparison with another build. At the same time the 13–20% drop in perplexity led to no proven gain on task benchmarks. On HumanEval and GSM8K the original weights already solve 93–96%, so these benchmarks hardly separate the variants. On IFEval, where the original weights solve 70.5%, the new ones solved 4.5 percentage points more. With the observed share of diverging answers about 750 prompts are needed to detect such a difference reliably (80% power, 5% level), almost four times the sample used and more than the 541 prompts of the whole benchmark. All three benchmarks are in English.
 
 ### 4.2. Limitations
 
@@ -296,7 +298,7 @@ A mixture-of-experts model whose weights are twice the size of memory can run ex
 Directions for further work:
 
 - measurements on other computers and repeated runs of the other engines;
-- evaluation of the new weights on Russian and on harder benchmarks;
+- evaluation of the new weights on larger samples, on Russian and on harder benchmarks;
 - 5 bits for one of the three matrices of an expert, which adds 8% to the volume of reads;
 - 8 bits for the n-gram table, which needs additional space only on the SSD;
 - several answers generated at once with the weights read once for all;

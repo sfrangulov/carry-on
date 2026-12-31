@@ -1,0 +1,31 @@
+31 16:00 waiting for 1 to 8 o'clock, 65677a4
+31 16:03 waiting for 0 to 24 o'clock, 65677a4
+31 16:22   rule 0: 154 of 164 solved | against rule 0: won 0, lost 0, the same text 164 | 38.2 tok/s
+31 16:22 humaneval exit 0, 1139 s
+31 16:36   gsm8k exact: 100 questions, right 96, wrong [12, 21, 61, 93]
+31 16:36 gsm8k exit 0, 860 s
+31 17:26   ifeval exact: 200 questions
+31 17:26 ifeval exit 0, 3015 s
+31 17:26   results/ifeval-exact-fine.jsonl: 200 questions, did all it was told in 150, single demands met 264 of 318
+31 17:26   results/ifeval-exact.jsonl: 200 questions, did all it was told in 140, single demands met 253 of 318
+31 17:26   results/ifeval-quick.jsonl: 200 questions, did all it was told in 146, single demands met 258 of 318
+31 17:26 judge exit 0, 4 s
+31 17:27   so far after each piece: [9.667, 9.972, 10.485, 11.175, 11.328]
+31 17:27   ru.txt: 2555 tokens scored, loss 2.4273 +- 0.0643, perplexity 11.328
+31 17:27 ru half exit 0, 52 s
+31 17:28   so far after each piece: [7.755, 8.082, 8.54, 8.913, 9.172]
+31 17:28   ru.txt: 2555 tokens scored, loss 2.2162 +- 0.0603, perplexity 9.172
+31 17:28 ru fine exit 0, 56 s
+31 17:29   so far after each piece: [6.601, 7.43, 9.439, 9.933]
+31 17:29   en.txt: 2044 tokens scored, loss 2.2958 +- 0.0596, perplexity 9.933
+31 17:29 en half exit 0, 46 s
+31 17:30   so far after each piece: [5.93, 6.544, 7.97, 8.187]
+31 17:30   en.txt: 2044 tokens scored, loss 2.1025 +- 0.0551, perplexity 8.187
+31 17:30 en fine exit 0, 48 s
+31 17:31   so far after each piece: [2.589, 1.914, 1.935, 1.866, 1.826]
+31 17:31   code.txt: 2555 tokens scored, loss 0.6020 +- 0.0351, perplexity 1.826
+31 17:31 code half exit 0, 78 s
+31 17:32   so far after each piece: [1.999, 1.636, 1.642, 1.609, 1.591]
+31 17:32   code.txt: 2555 tokens scored, loss 0.4644 +- 0.0291, perplexity 1.591
+31 17:32 code fine exit 0, 82 s
+31 17:32 finished: 10 of 10 done
