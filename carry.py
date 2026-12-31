@@ -61,7 +61,7 @@ def pack(model, out):
     json.dump(dict(model="model", text_config=json.load(open(f"{model}/config.json"))["text_config"]), open(f"{out}/index.json", "w"))
 
 def pack_head(source, out=HOME, few=64):
-    """The model's own look-ahead head (mtp.*, left out of the MLX build; studies/fetch_head.py brings it): 4 bits, only the experts it uses most."""
+    """The model's own look-ahead head (mtp.*, left out of the MLX build; fetch.py brings it): 4 bits, only the experts it uses most."""
     w, o = mx.load(source), {}; keep = json.load(open(f"{HERE}/core/head_experts.json"))[:int(few)]
     def add(k, x, bits=4): q = mx.quantize(x.astype(mx.float32), group_size=64, bits=bits); o.update({f"{k}.{n}": v if n == "weight" else v.astype(mx.float16) for n, v in zip(("weight", "scales", "biases"), q)}); mx.eval(q)
     for k, x in w.items():
@@ -73,13 +73,13 @@ def pack_head(source, out=HOME, few=64):
     m = np.full(EXPERTS, 0xffffffff, np.uint32); m[keep] = np.arange(len(keep)); o["mtp.map"] = mx.array(m); mx.save_safetensors(f"{out}/head.safetensors", o)
 
 def pack_fine(old, finer, out=HOME):
-    """The pack again with 8 bits where they pay: hyper-connections, token embeddings, keys and values of the n-gram table (studies/finer_test.py: 0.2 GB more, most of the gain of 8 bits for all common layers). finer: Unsloth's MLX build. All else is the old pack, by hard links."""
+    """The pack again with 8 bits where they pay: hyper-connections, token embeddings, keys and values of the n-gram table (studies/finer_test.py: 0.2 GB more, most of the gain of 8 bits for all common layers). finer: those layers of Unsloth's MLX build, from fetch.py. All else is the old pack, by hard links."""
     os.makedirs(f"{out}/experts"); shutil.copytree(f"{old}/model", f"{out}/model"); [shutil.copyfile(f"{old}/{f}", f"{out}/{f}") for f in ("index.json", "table.json")]
     for f in ("table.rows", "head.safetensors", *(f"experts/{i:02d}.bin" for i in range(LAYERS))): os.link(f"{old}/{f}", f"{out}/{f}")
-    where = json.load(open(f"{finer}/model.safetensors.index.json"))["weight_map"]; get = lambda k: (lambda x: x if x.dtype == mx.uint32 else x.astype(mx.float16))(mx.load(f"{finer}/{where[k]}")[k]); o = mx.load(f"{old}/dense.safetensors")
+    new = {k: x if x.dtype == mx.uint32 else x.astype(mx.float16) for k, x in mx.load(finer).items()}; o = mx.load(f"{old}/dense.safetensors")
     for k in [k for k in o if k.endswith(".scales") and ("hyper_connection" in k or ".ple." in k)]:
-        for n in ("weight", "scales", "biases"): q = k[:-6] + n; o[q] = get("language_model." + q)
-    mx.save_safetensors(f"{out}/dense.safetensors", o); mx.save_safetensors(f"{out}/embed.safetensors", {n: get(f"language_model.model.embed_tokens.{n}") for n in ("weight", "scales", "biases")})
+        for n in ("weight", "scales", "biases"): q = k[:-6] + n; o[q] = new["language_model." + q]
+    mx.save_safetensors(f"{out}/dense.safetensors", o); mx.save_safetensors(f"{out}/embed.safetensors", {n: new[f"language_model.model.embed_tokens.{n}"] for n in ("weight", "scales", "biases")})
 
 class Table(ple_storage.QuantizedMMapNGramEmbedding):
     """The n-gram table (11.5 GB) stays on the SSD; the rows of a whole text are fetched at once by many threads."""
