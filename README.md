@@ -51,7 +51,7 @@ Spec-Bench, 65 questions of 13 kinds, answers of 128 tokens, two rounds (`versus
 
 In the exact mode all 65 answers were the same to the letter in both rounds and with 4 and 8 GB. The first token of a short question comes after about 1.3 s.
 
-**8 GB is for a Mac that has little else to do.** The engine then holds 9.7 GB of 16, macOS moves idle programs to the swap file. A long talk needs memory of its own. Beyond about 10 GB in all reading falls to a third, so in talks over 6,000 tokens the server gives the experts 6 GB, over 24,000 tokens 4 GB. A minute after the talk they have their 8 GB back. The column "After 6,165 tokens" was measured without this rule. 10 GB was tried and is slower than 8.
+**8 GB is for a Mac that has little else to do.** The engine then holds 9.7 GB of 16, macOS moves idle programs to the swap file. A long talk needs memory of its own. Beyond about 10 GB in all reading falls to a third, so in talks over 6,000 tokens the server gives the experts 6 GB, over 24,000 tokens 4 GB, over 70,000 tokens 3 GB. A minute after the talk they have their 8 GB back. The column "After 6,165 tokens" was measured without this rule. 10 GB was tried and is slower than 8.
 
 ## Quality, 2026-12-31
 
@@ -99,7 +99,19 @@ A talk that grows by about 5,500 tokens a turn (`tests/long_test.py`); a turn is
 | 22,500 | 15.8 s | 458 and 21 | 18.2 s | 383 and 25 |
 | 28,900 | | | 18.5 s | 402 and 20 |
 
-So for an agent that reads much and writes little 4 GB is as good as 8. An older version went on to 61,000 tokens the day before: 211 tokens a second and 8.9 GB. Longer talks were not tried. Only what is new in a turn is read.
+So for an agent that reads much and writes little 4 GB is as good as 8. Only what is new in a turn is read. When the server ends or lets the model go after 15 idle minutes, the newest talk goes to the disk and is not read again.
+
+**Up to 128,000 tokens** (`tests/deep_test.py`): a text of real code, six made-up facts hidden from 2% to 97% of its depth, asked for one after another.
+
+| Tokens | Experts | Found | Reading | Writing after it | The server holds | At most |
+|---|---|---|---|---|---|---|
+| 12,000 | 4 GB | 6 of 6 | 466 tok/s | not measured | 6.2 to 6.7 GB | 6.7 GB |
+| 115,000 | 3 GB | 6 of 6 | 416 tok/s | 23 and 28 tok/s | 7.5 to 7.9 GB | 8.5 GB |
+| 128,000 | 4 GB, before the rule for long talks | 6 of 6 | 347 tok/s | 25 and 32 tok/s | 9.2 to 9.4 GB | 10 GB, macOS short of memory |
+
+One run each. Six facts are few: this shows that nothing is lost on the way, not how well the model reasons over so long a text.
+
+The table starts with an empty engine, so the whole text is read at once. An agent's talk grows bit by bit and never pays this in one go, unless its state was lost.
 
 ## As an agent in pi
 
@@ -108,7 +120,7 @@ The [pi](https://pi.dev) coding agent talks to the server as to any OpenAI API. 
     ./carry-on serve &
     pi --model carry-on/qwen4-35b-a3b --thinking low
 
-pi has to know the server: provider `carry-on` in `~/.pi/agent/models.json` with `baseUrl` `http://127.0.0.1:8765/v1`, `api` `openai-completions`, 65,536 tokens of context.
+pi has to know the server: provider `carry-on` in `~/.pi/agent/models.json` with `baseUrl` `http://127.0.0.1:8765/v1`, `api` `openai-completions`, 131,072 tokens of context; pi sums a talk up 16,000 tokens before that.
 
 Two small tasks with hidden tests (`tests/pi_test.py`), 2026-12-31, mains power, `--gb 4`, thoughts low, five runs in a row: 4 solved, 82 to 220 s, mean 153, 3,081 tokens written on average. The lost run failed the three tests of what the function returns; what the script prints was right. Its files are gone, so the cause is not known for sure. Earlier runs on the first task alone, with a longer prompt and partly on battery: thoughts high solved it but took over 4 minutes, low solved 1 of 2 (the other was stopped at 4 minutes), off solved 1 of 2 and said "all tests passed" about the one it lost.
 
@@ -133,6 +145,8 @@ Reading:
 10. **The text stands still, the model rides past it.** Layer after layer comes from the SSD while the one before is computed. The router's wishes go first, the rest follows by worth while there is time. What the pool holds is copied from there. A piece of 300 tokens, usual for an agent, needs half the experts of a layer and takes half the time of bringing all.
 11. **Sparse attention that reads its keys once.** Every token looks at its own 512 blocks of 4 tokens. Eight heads share keys and values, so one threadgroup serves all eight where they lie: 15 ms in place of 76 after 61,000 tokens. It is hardly slower in a long talk than in a short one.
 12. **Wide pieces for the experts.** Attention and recurrence go by 512 tokens, the experts by 2,048: a quarter less time for them. The GPU always has the next piece in its queue.
+13. **A talk lies in memory once.** MLX adds to it while it reads, the core goes on in the same place while it writes, bookmarks are only a length over it (`Memory` in `carry.py`). Before, each answer began and ended with a copy. Whoever goes on from the middle of a talk gets a place of their own, or, if little is lost, takes the place of what followed. With 61,000 tokens and 2 GB for experts the engine holds 6.0 GB while writing in place of 8.1. All numbers are the same to the bit (`tests/once_test.py`, `tests/ways_test.py`).
+14. **A long text in rides of 8,192 tokens.** The streams of a text take 16 KB a token and stood in memory twice. The cuts fall where the pieces of a whole text have theirs, so nothing changes in the numbers: 61,000 tokens at once need 6.8 GB in place of 8.9 and come at 483 tokens a second in place of 443.
 
 ## Foreign words
 
@@ -171,7 +185,8 @@ The chat and the server hold these words back: a token with such letters gets 4 
 - Through the server with 8 GB six different questions in a row came at 40 to 54 tokens a second: every new topic brings its own experts.
 - One question at a time; others wait. Text only, no pictures. One model: the shaders know its sizes.
 - llama.cpp uses another 4-bit packing (UD-IQ4_XS) of the same model.
-- In a long talk the attention's memory lies twice, in MLX and in the core: 1.4 GB too much at 61,000 tokens.
+- A talk of 128,000 tokens takes 1.7 GB for what attention remembers. The model itself allows a million; more than 128,000 was not tried.
+- Outside the GPU's memory the server holds 0.28 GB: Python, MLX and the tokenizer. That is about all there is to win by reading without MLX.
 
 ## Files
 

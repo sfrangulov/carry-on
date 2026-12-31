@@ -326,7 +326,7 @@ class Engine:
         self.pool.let_go(); self.pool.take(max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.pool.fill()
         if self.core: self.core.pool(self.pool)
     short, seen, shrunk, back, wait = None, -9e9, -9e9, -9e9, 60   # since when memory is short; the last look; when the pool last gave way and came back; how long it then stays small
-    LONG = (24000, 4.0), (6000, 6.0); talked = -9e9, 0   # from so many tokens on the pool is at most so large; the last long talk and its size
+    LONG = (70000, 3.0), (24000, 4.0), (6000, 6.0); talked = -9e9, 0   # from so many tokens on the pool is at most so large; the last long talk and its size
     def fit(self, between=False, tokens=0):
         """macOS calls memory short for some seconds whenever somebody takes much of it, then it has put idle programs aside and is calm again (measure/pressure.py). So the pool gives way only to a shortage that lasts:
         a quarter of it after 12 seconds, two fifths after 4 in a critical moment, again if that was not enough, down to 2 GB. Between two answers, after a minute of calm, it takes its full size again; if that brings the shortage back, the next wait is twice as long.

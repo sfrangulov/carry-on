@@ -1,26 +1,42 @@
 """carry-on chat | carry-on serve [--port 8765]: Qwen4-35B-A3B on this Mac, in the terminal or for programs that speak the OpenAI chat API.
 One model, one answer at a time; others wait their turn. Without work for --idle minutes the model leaves the memory and comes back in about two seconds."""
-import argparse, json, os, queue, sys, threading, time, uuid
+import argparse, json, os, queue, signal, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 NAME = "qwen4-35b-a3b"
 
+class Gone(Exception): "Nobody waits for the answer any more."
 class Worker(threading.Thread):
     """The only thread that touches the model."""
-    def __init__(self, **talk): super().__init__(daemon=True); self.make, self.jobs, self.talk, self.idle = talk, queue.Queue(), None, 0; self.start()
+    def __init__(self, **talk): super().__init__(daemon=True); self.make, self.jobs, self.talk, self.idle, self.now = talk, queue.Queue(), None, 0, None; self.start()
     def ask(self, messages, **how): out = queue.Queue(); gone = threading.Event(); self.jobs.put((messages, how, out, gone)); return out, gone
+    def end(self):
+        """What is being answered is broken off, the newest talk goes to the disk."""
+        with self.jobs.mutex: waiting = [j[3] for j in self.jobs.queue]; self.jobs.queue.clear()
+        for gone in [*waiting, self.now]: gone and gone.set()
+        out = queue.Queue(); self.jobs.put((None, {}, out, None))
+        try: out.get(timeout=15)
+        except queue.Empty: pass
     def run(self):
         while True:
             try: messages, how, out, gone = self.jobs.get(timeout=self.idle * 60 or None)
             except queue.Empty:
-                if self.talk: import gc, mlx.core as mx; self.talk.close(); self.talk = None; gc.collect(); mx.clear_cache()
+                if self.talk: import gc, mlx.core as mx; self.talk.leave(); self.talk = None; gc.collect(); mx.clear_cache()
                 continue
+            if messages is None:   # the server is told to end
+                if self.talk: self.talk.leave()
+                return out.put(None)
+            self.now = gone
             try:
                 if gone.is_set(): continue
                 if not self.talk: from talk import Talk; self.talk = Talk(**self.make)
-                effort = how.pop("effort", "high"); ids = self.talk.prompt(messages, how.get("tools"), effort); g = self.talk.answer(ids, tick=lambda p: out.put(("read", p)), shy=self.talk.shy_for(messages), **how)
+                def tick(p):
+                    if gone.is_set(): raise Gone
+                    out.put(("read", p))
+                effort = how.pop("effort", "high"); ids = self.talk.prompt(messages, how.get("tools"), effort); g = self.talk.answer(ids, tick=tick, shy=self.talk.shy_for(messages), **how)
                 for e in g:
                     out.put(e)
                     if gone.is_set(): g.close(); break
+            except Gone: pass
             except Exception as e: out.put(("error", f"{type(e).__name__}: {e}")); print(f"! {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
 EFFORT = {"none": "off", "off": "off", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh"}
@@ -110,5 +126,6 @@ if __name__ == "__main__":
     if o.mode == "chat": chat(w, "off" if o.no_think else "high")
     else:
         Api.worker = w; s = ThreadingHTTPServer(("127.0.0.1", o.port), Api); s.daemon_threads = True; print(f"● http://127.0.0.1:{o.port}/v1  model {NAME}", flush=True)
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
         try: s.serve_forever()
-        except KeyboardInterrupt: pass
+        except KeyboardInterrupt: signal.signal(signal.SIGTERM, signal.SIG_IGN); s.socket.close(); w.end()

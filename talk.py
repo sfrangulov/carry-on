@@ -35,7 +35,7 @@ def copied(state):   # other objects over the same memory: what is recurrent MLX
     return out
 
 class Talk:
-    ROOM, DISK, LONG, LITTLE = 7e8, 6e9, 1500, 4096   # bytes for states in memory, beside the newest, and on the disk; shorter texts are not worth a file; so many tokens are soon read again
+    ROOM, DISK, LONG, LITTLE = 4e8, 6e9, 1500, 4096   # bytes for states in memory, beside the newest, and on the disk; shorter texts are not worth a file; so many tokens are soon read again
     def __init__(self, gb=4.0, save=True, pace=0, quick=False, foreign=False, home=carry.HOME):
         self.e = e = carry.Engine(home, gb, polite=True); e.home = e.QUICK if quick else e.home; self.pace = pace; self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
         self.stop = {i("<|im_end|>"), i("<|endoftext|>")}; self.start, self.think, self.unthink, self.tool, self.untool = (i(x) for x in ("<|im_start|>", "<think>", "</think>", "<tool_call>", "</tool_call>")); os.makedirs(STATES, exist_ok=True)
@@ -54,12 +54,16 @@ class Talk:
         said = next((str(m.get("content") or "") for m in reversed(messages) if m.get("role") == "user"), ""); return None if re.search("[\u3040-\ud7af]|\\bкита[йяе]|япон|\\bкоре[йяею]|иерогл|chinese|china|japan|korea|mandarin|hanzi|kanji", said, re.I) else self.shy
     def close(self): self.kept = []; self.e.close()
     # ---- saved states
-    def remember(self, ids, state, disk=False):
+    def leave(self):
+        """Before the model leaves the memory: the newest talk goes to the disk, so that nothing of it is read again."""
+        if self.kept: k = self.kept[-1]; self.remember(k.ids, k.state, True, True)
+        self.close()
+    def remember(self, ids, state, disk=False, at_once=False):
         new = Saved(ids, state); self.kept = [k for k in self.kept if k.ids != new.ids]
         for k in self.kept:
             if k.starts(new): k.lean(new)
         self.kept.append(new); self.thin()
-        if disk and self.save and len(ids) >= max(self.LONG, 2 * self.on_disk(new.ids)[0]):   # a growing talk is written again only when it has doubled
+        if disk and self.save and len(ids) >= max(self.LONG, self.on_disk(new.ids)[0] + self.LONG if at_once else 2 * self.on_disk(new.ids)[0]):   # a growing talk is written again only when it has doubled
             a = np.array(ids, np.int32); path = f"{STATES}/{hashlib.sha256(a.tobytes()).hexdigest()[:24]}"
             if not os.path.exists(path + ".safetensors"):
                 parts = {f"{i}.{j}": x for i, c in enumerate(state) for j, x in enumerate(c.cache if isinstance(c, ArraysCache) else c.state) if x is not None}; plain = {k: x for k, x in parts.items() if not isinstance(x, mx.array)}
