@@ -55,3 +55,68 @@ exact all               65 questions, prompt   177, first token  1.33 s, writing
 gsm8k exact: 100 questions, right 95, wrong [12, 54, 60, 87, 89]
 02:41 gsm8k exact done
 02:50 quality paused by hand after gsm8k exact
+03:28 speed with f44e74e, Now drawing from 'AC Power'
+03:38 versus ours done
+exact talk              40 questions, prompt    94, first token  1.28 s, writing  34.4 tok/s, slowest  15.6
+exact translation        5 questions, prompt    53, first token  1.17 s, writing  30.3 tok/s, slowest  29.6
+exact summarization      5 questions, prompt   652, first token  2.22 s, writing  32.7 tok/s, slowest  26.2
+exact qa                 5 questions, prompt    34, first token  0.87 s, writing  34.0 tok/s, slowest  30.8
+exact math_reasoning     5 questions, prompt    93, first token  1.55 s, writing  28.8 tok/s, slowest  17.1
+exact rag                5 questions, prompt   720, first token  2.50 s, writing  32.4 tok/s, slowest  29.0
+exact all               65 questions, prompt   177, first token  1.32 s, writing  33.5 tok/s, slowest  15.6
+03:44 spec-bench exact 4 round 1 done
+exact talk              40 questions, prompt    94, first token  1.31 s, writing  53.9 tok/s, slowest  37.2
+exact translation        5 questions, prompt    53, first token  1.12 s, writing  51.4 tok/s, slowest  49.1
+exact summarization      5 questions, prompt   652, first token  2.88 s, writing  52.0 tok/s, slowest  48.4
+exact qa                 5 questions, prompt    34, first token  0.85 s, writing  53.9 tok/s, slowest  49.4
+exact math_reasoning     5 questions, prompt    93, first token  1.18 s, writing  63.2 tok/s, slowest  59.0
+exact rag                5 questions, prompt   720, first token  2.68 s, writing  53.5 tok/s, slowest  47.6
+exact all               65 questions, prompt   177, first token  1.31 s, writing  54.3 tok/s, slowest  37.2
+03:48 spec-bench exact 8 round 1 done
+quick talk              40 questions, prompt    94, first token  1.35 s, writing  38.9 tok/s, slowest  27.1
+quick translation        5 questions, prompt    53, first token  1.15 s, writing  35.0 tok/s, slowest  35.6
+quick summarization      5 questions, prompt   652, first token  2.53 s, writing  35.2 tok/s, slowest  29.3
+quick qa                 5 questions, prompt    34, first token  0.88 s, writing  39.8 tok/s, slowest  37.1
+quick math_reasoning     5 questions, prompt    93, first token  1.38 s, writing  39.8 tok/s, slowest  26.5
+quick rag                5 questions, prompt   720, first token  2.40 s, writing  36.5 tok/s, slowest  33.7
+quick all               65 questions, prompt   177, first token  1.36 s, writing  38.4 tok/s, slowest  26.5
+03:52 spec-bench quick 4 round 1 done
+exact talk              40 questions, prompt    94, first token  1.32 s, writing  34.3 tok/s, slowest  18.6
+exact translation        5 questions, prompt    53, first token  1.19 s, writing  30.1 tok/s, slowest  29.4
+exact summarization      5 questions, prompt   652, first token  2.31 s, writing  33.3 tok/s, slowest  30.1
+exact qa                 5 questions, prompt    34, first token  0.87 s, writing  33.9 tok/s, slowest  30.8
+exact math_reasoning     5 questions, prompt    93, first token  1.49 s, writing  31.1 tok/s, slowest  17.6
+exact rag                5 questions, prompt   720, first token  2.41 s, writing  30.6 tok/s, slowest  24.1
+exact all               65 questions, prompt   177, first token  1.36 s, writing  33.6 tok/s, slowest  17.6
+03:58 spec-bench exact 4 round 2 done
+exact talk              40 questions, prompt    94, first token  1.33 s, writing  55.3 tok/s, slowest  44.3
+exact translation        5 questions, prompt    53, first token  1.18 s, writing  51.2 tok/s, slowest  48.5
+exact summarization      5 questions, prompt   652, first token  2.49 s, writing  51.7 tok/s, slowest  48.5
+exact qa                 5 questions, prompt    34, first token  0.81 s, writing  52.7 tok/s, slowest  48.2
+exact math_reasoning     5 questions, prompt    93, first token  1.21 s, writing  61.8 tok/s, slowest  56.2
+exact rag                5 questions, prompt   720, first token  2.57 s, writing  54.3 tok/s, slowest  48.9
+exact all               65 questions, prompt   177, first token  1.33 s, writing  55.1 tok/s, slowest  44.3
+04:02 spec-bench exact 8 round 2 done
+quick talk              40 questions, prompt    94, first token  1.31 s, writing  39.5 tok/s, slowest  33.1
+quick translation        5 questions, prompt    53, first token  1.14 s, writing  35.6 tok/s, slowest  35.3
+quick summarization      5 questions, prompt   652, first token  2.26 s, writing  37.9 tok/s, slowest  34.0
+quick qa                 5 questions, prompt    34, first token  0.84 s, writing  40.5 tok/s, slowest  37.7
+quick math_reasoning     5 questions, prompt    93, first token  1.31 s, writing  41.4 tok/s, slowest  39.3
+quick rag                5 questions, prompt   720, first token  2.55 s, writing  34.0 tok/s, slowest  29.8
+quick all               65 questions, prompt   177, first token  1.31 s, writing  38.9 tok/s, slowest  29.8
+04:06 spec-bench quick 4 round 2 done
+04:06 finished
+04:06 quality with 6a38a5a, Now drawing from 'AC Power'
+rule 0: 153 of 164 solved | against rule 0: won 0, lost 0, the same text 164 | 66.5 tok/s
+04:19 humaneval exact done
+gsm8k exact: 100 questions, right 96, wrong [12, 62, 87, 89]
+04:27 gsm8k exact done
+ifeval exact: 100 questions
+04:45 ifeval exact done
+gsm8k quick: 100 questions, right 97, wrong [12, 60, 62]
+04:55 gsm8k quick done
+ifeval quick: 100 questions
+05:18 ifeval quick done
+results/ifeval-exact.jsonl: 100 questions, did all it was told in 71, single demands met 132 of 163
+results/ifeval-quick.jsonl: 100 questions, did all it was told in 78, single demands met 138 of 163
+05:18 finished

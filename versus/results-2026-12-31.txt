@@ -60,3 +60,52 @@ ours, exact, 4 GB, --pace 15 |   code: 15.0 tok/s over 200, first token 1.1 s, r
 from datetime import datetime, timedelta
 from typing import Optional, '
 == done 01:58
+== f44e74e 2026-12-31 03:28, Now drawing from 'AC Power'
+ours, exact, 4 GB |   ru: 43.5 tok/s over 200, first token 0.8 s, reading 50 tokens at 60 a second | Footprint: 5844 MB | 21.8 W (GPU 11.5, CPU 4.4, memory 3.1) = 0.50 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
+ours, exact, 6 GB |   ru: 52.8 tok/s over 200, first token 0.6 s, reading 50 tokens at 78 a second | Footprint: 7755 MB | 24.8 W (GPU 13.3, CPU 5.0, memory 3.5) = 0.47 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
+ours, exact, 8 GB |   ru: 56.6 tok/s over 200, first token 0.5 s, reading 50 tokens at 95 a second | Footprint: 9667 MB | 24.5 W (GPU 13.1, CPU 4.8, memory 3.5) = 0.43 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
+ours, --quick, 4 GB |   ru: 52.5 tok/s over 200, first token 0.8 s, reading 50 tokens at 63 a second | Footprint: 5842 MB | 22.5 W (GPU 12.5, CPU 4.0, memory 3.2) = 0.43 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
+ours, --quick, 8 GB |   ru: 61.4 tok/s over 200, first token 0.5 s, reading 50 tokens at 99 a second | Footprint: 9664 MB | 26.3 W (GPU 13.8, CPU 5.6, memory 3.7) = 0.43 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечный луч входит '
+ours, exact, 4 GB |   code: 38.2 tok/s over 200, first token 0.9 s, reading 50 tokens at 53 a second | Footprint: 5838 MB | 19.1 W (GPU 10.6, CPU 3.6, memory 2.5) = 0.50 J a token | '```python
+"""
+cron_parser.py — Parse a cron expression and compute the next run '
+ours, exact, 6 GB |   code: 50.6 tok/s over 200, first token 0.8 s, reading 50 tokens at 64 a second | Footprint: 7755 MB | 22.7 W (GPU 13.3, CPU 3.8, memory 2.9) = 0.45 J a token | '```python
+"""
+cron_parser.py — Parse a cron expression and compute the next run '
+ours, exact, 8 GB |   code: 58.9 tok/s over 200, first token 0.5 s, reading 50 tokens at 97 a second | Footprint: 9666 MB | 26.1 W (GPU 15.0, CPU 4.8, memory 3.3) = 0.44 J a token | '```python
+"""
+cron_parser.py — Parse a cron expression and compute the next run '
+ours, --quick, 4 GB |   code: 43.7 tok/s over 200, first token 0.9 s, reading 50 tokens at 54 a second | Footprint: 5841 MB | 19.7 W (GPU 11.2, CPU 3.6, memory 2.5) = 0.45 J a token | '```python
+from datetime import datetime, timedelta
+from typing import List, Set
+'
+ours, --quick, 8 GB |   code: 65.9 tok/s over 200, first token 0.5 s, reading 50 tokens at 98 a second | Footprint: 9665 MB | 26.5 W (GPU 15.4, CPU 4.7, memory 3.4) = 0.40 J a token | '```python
+from datetime import datetime, timedelta
+from typing import List, Set
+'
+ours, exact, 4 GB |   edit: 39.2 tok/s over 200, first token 1.8 s, reading 419 tokens at 231 a second | Footprint: 5874 MB | 16.6 W (GPU 9.6, CPU 3.1, memory 1.8) = 0.42 J a token | '```python
+from dataclasses import dataclass, field
+from datetime import date, ti'
+ours, exact, 6 GB |   edit: 59.8 tok/s over 200, first token 1.7 s, reading 419 tokens at 252 a second | Footprint: 7789 MB | 21.0 W (GPU 12.9, CPU 3.5, memory 2.2) = 0.35 J a token | '```python
+from dataclasses import dataclass, field
+from datetime import date, ti'
+ours, exact, 8 GB |   edit: 76.9 tok/s over 200, first token 1.6 s, reading 419 tokens at 256 a second | Footprint: 9701 MB | 24.2 W (GPU 14.5, CPU 4.6, memory 2.6) = 0.31 J a token | '```python
+from dataclasses import dataclass, field
+from datetime import date, ti'
+ours, --quick, 4 GB |   edit: 40.8 tok/s over 200, first token 1.8 s, reading 419 tokens at 236 a second | Footprint: 5869 MB | 17.5 W (GPU 10.5, CPU 3.0, memory 1.9) = 0.43 J a token | '```python
+from dataclasses import dataclass, field
+from datetime import date, ti'
+ours, --quick, 8 GB |   edit: 75.9 tok/s over 200, first token 1.7 s, reading 419 tokens at 246 a second | Footprint: 9705 MB | 24.2 W (GPU 14.5, CPU 4.4, memory 2.7) = 0.32 J a token | '```python
+from dataclasses import dataclass, field
+from datetime import date, ti'
+   disturbed: ours, exact, 4 GB   long: 30.9 tok/s over 200, first token 11.5 s, reading 6165 tokens at 534 a second | Footprint: 6312 MB | 28.4 W (GP
+ours, exact, 4 GB |   long: 31.2 tok/s over 200, first token 11.4 s, reading 6165 tokens at 542 a second | Footprint: 6314 MB | 27.8 W (GPU 21.3, CPU 2.3, memory 2.1) = 0.89 J a token | 'This module implements a QSA (presumably "Query-Sparse Attention") KV cache syst'
+ours, exact, 6 GB |   long: 39.4 tok/s over 200, first token 11.7 s, reading 6165 tokens at 527 a second | Footprint: 8217 MB | 29.5 W (GPU 22.6, CPU 2.6, memory 2.1) = 0.75 J a token | 'This module implements a QSA (presumably "Query-Sparse Attention") KV cache syst'
+ours, exact, 8 GB |   long: 46.3 tok/s over 200, first token 20.5 s, reading 6165 tokens at 300 a second | Footprint: 10 GB | 22.7 W (GPU 15.2, CPU 3.9, memory 1.7) = 0.49 J a token | 'This module implements a QSA (presumably "Query-Sparse Attention") KV cache syst'
+ours, --quick, 4 GB |   long: 35.4 tok/s over 200, first token 11.3 s, reading 6165 tokens at 544 a second | Footprint: 6305 MB | 29.1 W (GPU 22.6, CPU 2.3, memory 2.1) = 0.82 J a token | 'This module implements a **QSA (Query-Sparse Attention) KV cache system** for a '
+ours, --quick, 8 GB |   long: 49.7 tok/s over 200, first token 16.5 s, reading 6165 tokens at 373 a second | Footprint: 10 GB | 26.4 W (GPU 18.9, CPU 3.5, memory 1.9) = 0.53 J a token | 'This module implements a **Quasi-Sparse Attention (QSA)** caching system for tra'
+ours, exact, 4 GB, --pace 15 |   ru: 15.0 tok/s over 200, first token 0.9 s, reading 50 tokens at 53 a second | Footprint: 5839 MB | 7.8 W (GPU 3.2, CPU 2.0, memory 1.1) = 0.52 J a token | 'Небо днём голубое из-за рассеяния света в атмосфере. Когда солнечные лучи попада'
+ours, exact, 4 GB, --pace 15 |   code: 15.0 tok/s over 200, first token 1.1 s, reading 50 tokens at 44 a second | Footprint: 5835 MB | 7.7 W (GPU 3.2, CPU 2.1, memory 1.0) = 0.52 J a token | '```python
+"""
+cron_parser.py — Parse a cron expression and compute the next run '
+== done 03:38
