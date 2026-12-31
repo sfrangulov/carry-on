@@ -104,9 +104,11 @@ So for an agent that reads much and writes little 4 GB is as good as 8. An older
 
 `pi-box` starts the [pi](https://pi.dev) coding agent with a model on this Mac, locked in a sandbox (Anthropic's `sandbox-runtime`). pi itself asks for no permissions. In the box it reads and writes only the folder it is started in and has no internet; other programs on this Mac answer it on `localhost`. Twenty attempts, 14 of them to get out, went as they should.
 
-    cd some/project && ~/projects/test/carry-on/pi-box        # Neutrino-2
-    cd some/project && ~/projects/test/carry-on/pi-box qwen   # Qwen4 in this engine, thoughts low
-    cd some/project && ~/projects/test/carry-on/pi-box open   # no sandbox: pi does whatever you may do and asks nothing; also `open qwen`
+Once, to have it as a command: `ln -s "$PWD/pi-box" ~/.local/bin/pi-box`. Then:
+
+    cd some/project && pi-box        # Neutrino-2
+    cd some/project && pi-box qwen   # Qwen4 in this engine, thoughts low
+    cd some/project && pi-box open   # no sandbox: pi does whatever you may do and asks nothing; also `open qwen`
 
 Two small tasks with hidden tests (`tests/pi_test.py`, `versus/pi_models.sh`), 2026-12-31, mains power, five runs a model in a row:
 
