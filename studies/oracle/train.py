@@ -1,8 +1,8 @@
 """train.py DATA WIDTH SECONDS SHARE...: a small network that names the experts of the next token before it is computed, from the last hidden row, the token itself and the experts of the token before. Judged on texts it has not seen, only by what the pool of 4 GB does NOT hold.
 SHARE: how much of the training data is used, to see whether more data would help."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 3)[0])
-import glob, os, time, numpy as np, mlx.core as mx, mlx.nn as nn, mlx.optimizers as opt, dream
-D, W, SEC = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]); E = 40 * 256; SLOTS = 2260; WARM = 256; HOME = dream.HOME
+import glob, os, time, numpy as np, mlx.core as mx, mlx.nn as nn, mlx.optimizers as opt, carry
+D, W, SEC = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]); E = 40 * 256; SLOTS = 2260; WARM = 256; HOME = carry.HOME
 def pool(routes):
     """The engine's own rule over a text: for every token what the pool holds before it."""
     n = len(routes); ids = routes.astype(np.int32) + (np.arange(40) * 256)[None, :, None]; ids = ids.reshape(n, -1); use = np.zeros((3, E), np.float32); q = 2.0 ** (-1 / np.array([2, 20, 200], np.float32))[:, None]; held = np.zeros(E, bool); out = np.zeros((n, E // 8), np.uint8); w0 = np.array([1, .4, .05], np.float32)
@@ -15,7 +15,7 @@ for f in sorted(glob.glob(f"{D}/[0-9]*[0-9].npz")):
     p = f.replace(".npz", ".pool.npy"); d = np.load(f)
     if not os.path.exists(p): np.save(p, pool(d["routes"]))
     data.append((int(d["kind"]), d["ids"], d["hidden"], d["routes"], np.load(p)))
-last = {k: [i for i, x in enumerate(data) if x[0] == k][-2:] for k in (0, 1, 2)}; test = sum(last.values(), []); train = [i for i in range(len(data)) if i not in test]; rows = dream.Rows(f"{HOME}/embed.safetensors"); print(len(train), "pieces to learn from,", len(test), "to judge by", flush=True)
+last = {k: [i for i, x in enumerate(data) if x[0] == k][-2:] for k in (0, 1, 2)}; test = sum(last.values(), []); train = [i for i in range(len(data)) if i not in test]; rows = carry.Rows(f"{HOME}/embed.safetensors"); print(len(train), "pieces to learn from,", len(test), "to judge by", flush=True)
 def hot(r): b = r.shape[0]; return mx.put_along_axis(mx.zeros((b, E)), (r.astype(mx.int32) + (mx.arange(40) * 256)[None, :, None]).reshape(b, -1), mx.array(1.0), axis=1)
 def batch(i, t):   # t: places in piece i
     _, ids, h, r, held = data[i]; return (mx.array(h[t - 1]).view(mx.float16).astype(mx.float32), rows(ids[t]).astype(mx.float32), hot(mx.array(r[t - 1]))), hot(mx.array(r[t])), mx.array(np.unpackbits(held[t], axis=1))

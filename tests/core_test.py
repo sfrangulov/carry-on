@@ -1,9 +1,9 @@
 """The core against MLX: the same tokens, the same state; how far apart are the outputs?"""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
 import sys, time, copy, numpy as np, mlx.core as mx, json, os
-import dream, core
+import carry, core
 from transformers import AutoTokenizer
-e = dream.Engine(gb=4.0); tok = AutoTokenizer.from_pretrained(e.model_path)
+e = carry.Engine(gb=4.0); tok = AutoTokenizer.from_pretrained(e.model_path)
 n0 = int(sys.argv[1]) if len(sys.argv) > 1 else 200; T = int(sys.argv[2]) if len(sys.argv) > 2 else 1; N = int(sys.argv[3]) if len(sys.argv) > 3 else 24
 text = open("README.md").read() * 20; ids = tok.encode(text)[:n0 + N * T + 1]
 st = e.fresh(); t = time.time(); e.read(ids[:n0], st); print(f"read {n0} in {time.time() - t:.1f} s")

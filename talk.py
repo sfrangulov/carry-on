@@ -1,13 +1,13 @@
 """One conversation partner on top of the engine: chat template, saved states (nothing is read twice), thoughts, answers and tool calls apart.
-Texts whose state is worth keeping lie in ~/.cache/dream-engine/states: token numbers and numbers of the model, on this Mac only."""
+Texts whose state is worth keeping lie in ~/.cache/carry-on/states: token numbers and numbers of the model, on this Mac only."""
 import copy, hashlib, json, os, time
 import mlx.core as mx, numpy as np
 from mlx_lm.tool_parsers import qwen3_coder
 from mlx_vlm.models.cache import ArraysCache
 from transformers import AutoTokenizer
-import dream
+import carry
 
-STATES = os.path.expanduser("~/.cache/dream-engine/states-half")
+STATES = os.path.expanduser("~/.cache/carry-on/states-half")
 
 class Saved:
     """The model's state after a text, so that the text need not be read again. What attention keeps only grows as a talk goes on: a shorter text leans on the longer one's
@@ -31,8 +31,8 @@ def copied(state):   # other array objects over the same memory: MLX copies on w
 
 class Talk:
     ROOM, DISK, LONG = 7e8, 6e9, 1500   # bytes for states in memory, beside the newest, and on the disk; shorter texts are not worth a file
-    def __init__(self, gb=4.0, save=True, pace=0, quick=False, home=dream.HOME):
-        self.e = e = dream.Engine(home, gb, polite=True); e.home = e.QUICK if quick else e.home; self.pace = pace; self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
+    def __init__(self, gb=4.0, save=True, pace=0, quick=False, home=carry.HOME):
+        self.e = e = carry.Engine(home, gb, polite=True); e.home = e.QUICK if quick else e.home; self.pace = pace; self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
         self.stop = {i("<|im_end|>"), i("<|endoftext|>")}; self.start, self.think, self.unthink, self.tool, self.untool = (i(x) for x in ("<|im_start|>", "<think>", "</think>", "<tool_call>", "</tool_call>")); os.makedirs(STATES, exist_ok=True)
         try: self.how = {k: v for k, v in json.load(open(f"{e.model_path}/generation_config.json")).items() if k in ("temperature", "top_p", "top_k")}
         except OSError: self.how = dict(temperature=1.0, top_p=.95, top_k=20)
@@ -101,7 +101,7 @@ class Talk:
         """Yields (kind, text): "think", "text", "tool" (a dict), last "end" with the figures. how: temperature, top_p, top_k, min_p; the model's own values by default."""
         e = self.e; t0 = time.time(); cut = max(len(ids) - 8, len(ids) - 1 - ids[::-1].index(self.start) if self.start in ids else 0) if len(ids) > 8 else 1; cut = max(1, min(cut, len(ids) - 1)); had, state = self.recall(ids[:cut + 1]); e.fit(True)
         for a, b in self.parts(ids, len(had), cut):   # what other questions may share is read and saved on its own
-            e.read(ids[a:b], state, (lambda i, h: tick((a + (b - a) * (i + 1) / dream.LAYERS) / cut)) if tick else None); self.remember(ids[:b], state, disk=b - a >= self.LONG)
+            e.read(ids[a:b], state, (lambda i, h: tick((a + (b - a) * (i + 1) / carry.LAYERS) / cut)) if tick else None); self.remember(ids[:b], state, disk=b - a >= self.LONG)
         t1 = time.time(); out = []; kind = "think" if ids[-1] == self.think else "text"; say = Speaker(self.tok); reason = "length"; call = []; first = None
         for b in e.write(ids[cut:], state, cut, limit, self.stop, ids[:cut], block, self.pace, seed, **{**self.how, **how}):
             first = first or time.time(); out.append(b)

@@ -7,6 +7,6 @@ ms = [{"role": "system", "content": "You are a coding agent. You review a code b
 for i in range(turns):
     ms += [{"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": "language.py", "part": i})}}]}, {"role": "tool", "tool_call_id": f"c{i}", "content": src[i * part:(i + 1) * part]}]
     t = time.time(); r = ask(ms, max_tokens=160, tool_choice="auto"); x = r["timings"]; m = r["choices"][0]["message"]; w = time.time() - t
-    used = os.popen(f"footprint -p {pid} 2>/dev/null | grep -m1 -o 'Footprint: [0-9.]* [GM]B'").read().strip(); disk = subprocess.run(["du", "-sm", os.path.expanduser("~/.cache/dream-engine/states-half")], capture_output=True, text=True).stdout.split()[0]
+    used = os.popen(f"footprint -p {pid} 2>/dev/null | grep -m1 -o 'Footprint: [0-9.]* [GM]B'").read().strip(); disk = subprocess.run(["du", "-sm", os.path.expanduser("~/.cache/carry-on/states-half")], capture_output=True, text=True).stdout.split()[0]
     print(f"turn {i + 1:2}: talk {x['prompt']:6} tokens, new {x['prompt'] - x['known']:5} | {w:5.1f} s: read {x['read_s']:5.1f} s = {(x['prompt'] - x['known']) / max(.01, x['read_s']):4.0f} tok/s, wrote {x['written']} at {x['per_s']} tok/s | {used}, states on the disk {disk} MB | {(m['content'] or str(m.get('tool_calls')))[:70]!r}", flush=True)
     ms.append({"role": "assistant", "content": m["content"] or ""}); ms.append({"role": "user", "content": "Next part."})

@@ -1,9 +1,9 @@
 """farther.py FILE: can the router of layer l + k, asked with what enters the router of layer l, name the experts of l + k? Share of the true eight among the best 8, 12, 16 named, and the same for those not used in the last 60 tokens (likely misses)."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import os, numpy as np, mlx.core as mx, dream
+import os, numpy as np, mlx.core as mx, carry
 from transformers import AutoTokenizer
-e = dream.Engine(gb=1.4); tok = AutoTokenizer.from_pretrained(e.model_path); X = {}; ids = tok.encode(open(os.path.expanduser(sys.argv[1]), encoding="utf-8").read())[:1500]; G = []
-class Spy(dream.nn.Module):
+e = carry.Engine(gb=1.4); tok = AutoTokenizer.from_pretrained(e.model_path); X = {}; ids = tok.encode(open(os.path.expanduser(sys.argv[1]), encoding="utf-8").read())[:1500]; G = []
+class Spy(carry.nn.Module):
     def __init__(s, g, i): super().__init__(); s.g, s.i = g, i
     def __call__(s, x): mx.eval(x); X.setdefault(s.i, []).append(x.reshape(-1, 2048)); return s.g(x)
 for i, l in enumerate(e.layers): G.append(l.mlp.gate); l.mlp.gate = Spy(l.mlp.gate, i)

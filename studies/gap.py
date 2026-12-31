@@ -1,14 +1,14 @@
 """gap.py WIRED_GB: real writing token by token, then the same tokens again with the experts already in memory. Where is the time?"""
-import sys, time, numpy as np, mlx.core as mx, dream, bench
+import sys, time, numpy as np, mlx.core as mx, carry, bench
 from transformers import AutoTokenizer
 w = float(sys.argv[1]); mx.set_wired_limit(int(w * 1e9)) if w else None
-e = dream.Engine(gb=4); tok = AutoTokenizer.from_pretrained(e.model_path); p = e.pool
+e = carry.Engine(gb=4); tok = AutoTokenizer.from_pretrained(e.model_path); p = e.pool
 ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": bench.TASKS["ru"]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False)
 T = dict(gpu=0.0, need=0.0)
 def timed(self, x, i, *a, **k):
     if self._belt is not None: return old(self, x, i, *a, **k)
     t = time.perf_counter(); i = np.array(i); u = time.perf_counter(); s = p.need(self._layer, i); T["need"] += time.perf_counter() - u; T["gpu"] += u - t; return p.all(x, mx.array(s), *a, **k)
-old = dream.Switch.__call__; dream.Switch.__call__ = timed
+old = carry.Switch.__call__; carry.Switch.__call__ = timed
 st = e.fresh(); h, _ = e.read(ids, st); b = int(mx.argmax(e.logits(h)[-1]).item()); keep = [list(c.state) for c in st]; out = [b]
 def run(tokens, n, name):
     T.update(gpu=0.0, need=0.0); p.missed = 0; p.wait = 0.0; got = []; t0 = time.perf_counter(); b = out[0]

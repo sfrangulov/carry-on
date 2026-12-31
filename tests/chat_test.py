@@ -1,7 +1,7 @@
-"""dream chat in a real terminal: a file, a question, a second turn, a new talk, the way out."""
+"""carry-on chat in a real terminal: a file, a question, a second turn, a new talk, the way out."""
 import os, pty, re, select, sys, time
 here = __file__.rsplit("/", 2)[0]; pid, fd = pty.fork()
-if pid == 0: os.execv(f"{here}/dream", ["dream", "chat", "--no-think", "--no-save"])
+if pid == 0: os.execv(f"{here}/carry-on", ["carry-on", "chat", "--no-think", "--no-save"])
 def until(what, limit=60):
     b = b""; t = time.time()
     while time.time() - t < limit:

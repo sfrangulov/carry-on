@@ -1,11 +1,11 @@
 """guess.py: can the experts of the next layers be named early? Read real texts, apply later routers to earlier hidden states."""
-import sys, os, numpy as np, mlx.core as mx, dream
+import sys, os, numpy as np, mlx.core as mx, carry
 from transformers import AutoTokenizer
-e = dream.Engine(gb=2); tok = AutoTokenizer.from_pretrained(e.model_path); L = e.layers; real, guess = {}, {}; old = dream.Switch.__call__
+e = carry.Engine(gb=2); tok = AutoTokenizer.from_pretrained(e.model_path); L = e.layers; real, guess = {}, {}; old = carry.Switch.__call__
 def spy(self, x, i, *a, **k):
     real[self._layer] = i
     mix[0] = x; return old(self, x, i, *a, **k)
-mix = [None]; dream.Switch.__call__ = spy
+mix = [None]; carry.Switch.__call__ = spy
 def order(g): return np.array(mx.argsort(-g, axis=-1)[..., :24].astype(mx.uint8))[0]
 def look(i, h):
     for d in (1, 2, 3):

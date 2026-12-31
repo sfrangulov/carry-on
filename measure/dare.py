@@ -1,9 +1,9 @@
 """dare.py TOKENS TASK,TASK DARE:SURE:TRUST...: how bold should the look-ahead head be? Env GB: memory for experts, 4."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import os, time, collections, numpy as np, dream
+import os, time, collections, numpy as np, carry
 from transformers import AutoTokenizer
 from tasks import TASKS
-N = int(sys.argv[1]); e = dream.Engine(gb=float(os.environ.get("GB", 4))); tok = AutoTokenizer.from_pretrained(e.model_path); stop = {tok.convert_tokens_to_ids("<|im_end|>")}; start = {}
+N = int(sys.argv[1]); e = carry.Engine(gb=float(os.environ.get("GB", 4))); tok = AutoTokenizer.from_pretrained(e.model_path); stop = {tok.convert_tokens_to_ids("<|im_end|>")}; start = {}
 for name in sys.argv[2].split(","): ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": TASKS[name]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False); st = e.fresh(); e.read(ids[:-4], st); start[name] = ids, st, e.tail
 from talk import copied
 for v in sys.argv[3:]:

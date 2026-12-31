@@ -1,7 +1,7 @@
 """Where reading spends its time: the parts of one recurrent and one attention layer, 2,048 tokens at once, by MLX."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import time, numpy as np, mlx.core as mx, dream
-e = dream.Engine(gb=1.4); V = e.V; T = 2048; rng = np.random.default_rng(0); ids = rng.integers(1000, 200000, T); h0 = mx.tile(e.embed(ids[None]), (1, 1, 4)); mx.eval(h0); p = e.pool
+import time, numpy as np, mlx.core as mx, carry
+e = carry.Engine(gb=1.4); V = e.V; T = 2048; rng = np.random.default_rng(0); ids = rng.integers(1000, 200000, T); h0 = mx.tile(e.embed(ids[None]), (1, 1, 4)); mx.eval(h0); p = e.pool
 def clock(name, f, n=4):
     mx.eval(f()); t = time.perf_counter()
     for _ in range(n): mx.eval(f())

@@ -1,8 +1,8 @@
 """dice.py TASKS TOKENS WAY...: speed with the model's usual temperature. WAY: own: the head names its most probable token, one: it throws the model's dice. env DARE: how many tokens it may propose."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import json, time, dream; from talk import copied; from tasks import TASKS
+import json, time, carry; from talk import copied; from tasks import TASKS
 from transformers import AutoTokenizer
-e = dream.Engine(gb=4.0); e.home = 0; tok = AutoTokenizer.from_pretrained(e.model_path); how = {k: v for k, v in json.load(open(f"{e.model_path}/generation_config.json")).items() if k in ("temperature", "top_p", "top_k")}; N = int(sys.argv[2]); core = e.core = dream.core_of(e); guess = core.guess; print(how, flush=True); res = {}
+e = carry.Engine(gb=4.0); e.home = 0; tok = AutoTokenizer.from_pretrained(e.model_path); how = {k: v for k, v in json.load(open(f"{e.model_path}/generation_config.json")).items() if k in ("temperature", "top_p", "top_k")}; N = int(sys.argv[2]); core = e.core = carry.core_of(e); guess = core.guess; print(how, flush=True); res = {}
 for name in sys.argv[1].split(","):
     ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": TASKS[name]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False); st = e.fresh(); e.read(ids[:-4], st); tail = e.tail; texts = {}
     for seed in (1, 2):

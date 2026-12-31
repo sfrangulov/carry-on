@@ -1,7 +1,7 @@
-"""humaneval.py OUT RULE[,RULE...] [FROM TO]: 164 small functions with hidden tests (HumanEval, fetched into ~/.cache/dream-engine/humaneval), greedy, no thinking, the same tasks for every rule of the empty chair.
+"""humaneval.py OUT RULE[,RULE...] [FROM TO]: 164 small functions with hidden tests (HumanEval, fetched into ~/.cache/carry-on/humaneval), greedy, no thinking, the same tasks for every rule of the empty chair.
 Goes on where it stopped. The code of the model runs in a sandbox: no network, no writing under /Users, 10 seconds."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import gzip, json, os, re, subprocess, tempfile, time, dream
+import gzip, json, os, re, subprocess, tempfile, time, carry
 from transformers import AutoTokenizer
 def judge(p, text):
     m = re.findall(r"```(?:python)?\n(.*?)(?:```|$)", text, re.S); body = max(m, key=len) if m else text; code = (body if f"def {p['entry_point']}" in body else p["prompt"] + body); head = p["prompt"].split(f"def {p['entry_point']}")[0]
@@ -10,8 +10,8 @@ def judge(p, text):
         try: return subprocess.run(["sandbox-exec", "-p", '(version 1)(allow default)(deny network*)(deny file-write* (subpath "/Users"))', "/usr/bin/python3" if False else sys.executable, "-I", f], cwd=d, capture_output=True, timeout=10).returncode == 0
         except subprocess.TimeoutExpired: return False
 if __name__ == "__main__":
-    out, rules = sys.argv[1], [float(x) for x in sys.argv[2].split(",")]; tasks = [json.loads(x) for x in gzip.open(os.path.expanduser("~/.cache/dream-engine/humaneval/HumanEval.jsonl.gz"), "rt")]; a, b = (int(sys.argv[3]), int(sys.argv[4])) if len(sys.argv) > 4 else (0, len(tasks))
-    done = {(r["task"], r["rule"]): r for r in map(json.loads, open(out))} if os.path.exists(out) else {}; e = dream.Engine(gb=float(os.environ.get("GB", 4))); tok = AutoTokenizer.from_pretrained(e.model_path); stop = {tok.convert_tokens_to_ids("<|im_end|>"), tok.convert_tokens_to_ids("<|endoftext|>")}
+    out, rules = sys.argv[1], [float(x) for x in sys.argv[2].split(",")]; tasks = [json.loads(x) for x in gzip.open(os.path.expanduser("~/.cache/carry-on/humaneval/HumanEval.jsonl.gz"), "rt")]; a, b = (int(sys.argv[3]), int(sys.argv[4])) if len(sys.argv) > 4 else (0, len(tasks))
+    done = {(r["task"], r["rule"]): r for r in map(json.loads, open(out))} if os.path.exists(out) else {}; e = carry.Engine(gb=float(os.environ.get("GB", 4))); tok = AutoTokenizer.from_pretrained(e.model_path); stop = {tok.convert_tokens_to_ids("<|im_end|>"), tok.convert_tokens_to_ids("<|endoftext|>")}
     from talk import copied
     for p in tasks[a:b]:
         todo = [r for r in rules if (p["task_id"], r) not in done]

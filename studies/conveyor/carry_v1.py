@@ -1,8 +1,8 @@
-"""Dream engine, first piece: a big model reads a document while only two of its layers are in memory.
+"""Carry-on, first piece: a big model reads a document while only two of its layers are in memory.
 
-  dream.py pack MODEL OUT                 MLX build of Qwen4-35B-A3B, 4 bits -> one file per layer and a row file of the n-gram table
-  dream.py read OUT DOC STATE [TOKENS]    read the document once and save the state
-  dream.py ask  OUT STATE QUESTIONS.json  answer all questions at once from the saved state; each is asked without the document too
+  carry.py pack MODEL OUT                 MLX build of Qwen4-35B-A3B, 4 bits -> one file per layer and a row file of the n-gram table
+  carry.py read OUT DOC STATE [TOKENS]    read the document once and save the state
+  carry.py ask  OUT STATE QUESTIONS.json  answer all questions at once from the saved state; each is asked without the document too
 
 Reading: the whole document goes through layer 1, the layer is dropped, layer 2 comes from the SSD, and so on.
 Writing here is the slow way (the model rides past for every token), enough to check answers. The layers' maths is mlx-vlm's.

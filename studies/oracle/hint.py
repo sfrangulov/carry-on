@@ -2,9 +2,9 @@
 hint.py TASK TOKENS RECALL:BUDGET[:clean]...: what would a guess about the next pass be worth? The first run writes down which experts every token asked for; the next ones get that future as hints:
 RECALL of what is missing is named, wrong names fill the list up to BUDGET (clean: no wrong ones). 0:0: no hints. The text must stay the same, only the time may change."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 3)[0])
-import time, numpy as np, dream; from talk import copied; from tasks import TASKS
+import time, numpy as np, carry; from talk import copied; from tasks import TASKS
 from transformers import AutoTokenizer
-e = dream.Engine(gb=4.0); e.home = 0; tok = AutoTokenizer.from_pretrained(e.model_path); N = int(sys.argv[2]); core = e.core = dream.core_of(e); step = core.step; future, how, rnd = {}, [0, 0, 0], np.random.default_rng(0); base = (np.arange(40) * 256)[:, None, None]
+e = carry.Engine(gb=4.0); e.home = 0; tok = AutoTokenizer.from_pretrained(e.model_path); N = int(sys.argv[2]); core = e.core = carry.core_of(e); step = core.step; future, how, rnd = {}, [0, 0, 0], np.random.default_rng(0); base = (np.arange(40) * 256)[:, None, None]
 def spy(ids, keep=None):
     at = core.length + (core.keep if keep is None else keep); r, b, clean = how
     if b:

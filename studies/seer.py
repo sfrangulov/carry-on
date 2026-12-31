@@ -1,9 +1,9 @@
 """seer.py OUT TOKENS JUDGE FILE...: a linear map from what enters the router of layer l to the router's scores of layer l + k (ridge regression over texts read by the model). How many experts does it name, above all those not used lately?"""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import os, time, numpy as np, mlx.core as mx, dream
+import os, time, numpy as np, mlx.core as mx, carry
 from transformers import AutoTokenizer
-KS = (2, 4, 6, 8); e = dream.Engine(gb=1.4); tok = AutoTokenizer.from_pretrained(e.model_path); G = [l.mlp.gate for l in e.layers]; X = {}; hook = [None]
-class Spy(dream.nn.Module):
+KS = (2, 4, 6, 8); e = carry.Engine(gb=1.4); tok = AutoTokenizer.from_pretrained(e.model_path); G = [l.mlp.gate for l in e.layers]; X = {}; hook = [None]
+class Spy(carry.nn.Module):
     def __init__(s, g, i): super().__init__(); s.g, s.i = g, i
     def __call__(s, x): z = s.g(x); mx.eval(x, z); X.setdefault(s.i, []).append((x.reshape(-1, 2048), z.reshape(-1, 256))); return z
 for i, l in enumerate(e.layers): l.mlp.gate = Spy(l.mlp.gate, i)

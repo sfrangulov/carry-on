@@ -1,6 +1,6 @@
 """train2.py DATA WIDTH SECONDS OUT INPUTS...: as train.py, for the pieces of collect2.py; INPUTS: sets of features by commas, trained one after another, e.g. hidden streams hidden,4,14,24,34. The last two pieces of every kind are for judging."""
 import sys; sys.path[:0] = [__file__.rsplit("/", 3)[0], __file__.rsplit("/", 1)[0]]
-import glob, os, time, numpy as np, mlx.core as mx, mlx.nn as nn, mlx.optimizers as opt, dream
+import glob, os, time, numpy as np, mlx.core as mx, mlx.nn as nn, mlx.optimizers as opt, carry
 from concurrent.futures import ProcessPoolExecutor
 E, SLOTS, WARM, P = 40 * 256, 2260, 256, 4096
 def pool(routes):
@@ -24,7 +24,7 @@ class Data:
     def __init__(s, folder, feats):
         fs = [f for f in sorted(glob.glob(f"{folder}/*.npz")) if ".part" not in f]
         with ProcessPoolExecutor(6) as ex: list(ex.map(ready, fs))
-        s.all = [Piece(f, feats) for f in fs]; s.rows = dream.Rows(f"{dream.HOME}/embed.safetensors"); s.feats = feats; kinds = sorted({p.kind for p in s.all}); s.test = [i for k in kinds for i in [j for j, p in enumerate(s.all) if p.kind == k][-2:]]; s.train = [i for i in range(len(s.all)) if i not in s.test]
+        s.all = [Piece(f, feats) for f in fs]; s.rows = carry.Rows(f"{carry.HOME}/embed.safetensors"); s.feats = feats; kinds = sorted({p.kind for p in s.all}); s.test = [i for k in kinds for i in [j for j, p in enumerate(s.all) if p.kind == k][-2:]]; s.train = [i for i in range(len(s.all)) if i not in s.test]
     def batch(s, i, t): p = s.all[i]; t = np.sort(t); return [mx.array(p.x[k][t - 1]).view(mx.float16).astype(mx.float32) for k in s.feats] + [s.rows(p.ids[t]).astype(mx.float32)], hot(mx.array(p.routes[t - 1])), hot(mx.array(p.routes[t])), mx.array(np.unpackbits(p.held[t], axis=1))
     def sizes(s): return [s.all[0].x[k].shape[1] for k in s.feats] + [2048]
 def loss(net, xs, r, y, held): z = net(xs, r); free = 1 - held; return ((mx.logaddexp(0, z) - z * y) * free).sum() / free.shape[0]

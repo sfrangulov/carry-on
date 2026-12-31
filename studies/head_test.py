@@ -1,10 +1,10 @@
 """head_test.py TEXTS.npz [EXPERTS...]: how often does the model's own look-ahead head guess right, one and more tokens ahead? It sees the whole talk, or only the answer; it has all 256 experts, or few."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import os, time, numpy as np, mlx.core as mx, mlx.nn as nn, dream
+import os, time, numpy as np, mlx.core as mx, mlx.nn as nn, carry
 from mlx_vlm.models.qwen4_exp.language import QSAKVCache
 from mlx_vlm.speculative.drafters.qwen4_exp_mtp.qwen4_exp_mtp import Qwen4ExpMTPDraftModel
 from mlx_vlm.speculative.drafters.qwen4_exp_mtp.config import Qwen4ExpMTPConfig
-d = np.load(sys.argv[1]); names = [k[:-4] for k in d if k.endswith(".ids")]; e = dream.Engine(gb=1.4); m = Qwen4ExpMTPDraftModel(Qwen4ExpMTPConfig(text_config=e.cfg)); w = m.sanitize(mx.load(os.path.expanduser("~/.cache/dream-engine/head-bf16.safetensors")))
+d = np.load(sys.argv[1]); names = [k[:-4] for k in d if k.endswith(".ids")]; e = carry.Engine(gb=1.4); m = Qwen4ExpMTPDraftModel(Qwen4ExpMTPConfig(text_config=e.cfg)); w = m.sanitize(mx.load(os.path.expanduser("~/.cache/carry-on/head-bf16.safetensors")))
 nn.quantize(m, group_size=64, bits=4, class_predicate=lambda p, x: hasattr(x, "to_quantized") and not p.endswith("mlp.gate")); have = dict(nn.utils.tree_flatten(m.parameters())); full = {}
 for k, v in w.items():
     b = k[:-7] if k.endswith(".weight") else k

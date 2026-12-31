@@ -1,8 +1,8 @@
 """broken_test.py: a reading that is broken off in the middle must not spoil the next one; the same text gives the same bits before and after, whatever the pool holds."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import numpy as np, mlx.core as mx, dream
+import numpy as np, mlx.core as mx, carry
 from transformers import AutoTokenizer
-e = dream.Engine(gb=2.0); tok = AutoTokenizer.from_pretrained(e.model_path); a = tok.encode(open("README.md").read())[:900]; b = tok.encode(open("core/core.mm").read())[:700]; bits = lambda h: np.array(h.astype(mx.float16).view(mx.uint16)); first = bits(e.read(a, e.fresh())); ok = True
+e = carry.Engine(gb=2.0); tok = AutoTokenizer.from_pretrained(e.model_path); a = tok.encode(open("README.md").read())[:900]; b = tok.encode(open("core/core.mm").read())[:700]; bits = lambda h: np.array(h.astype(mx.float16).view(mx.uint16)); first = bits(e.read(a, e.fresh())); ok = True
 class Stop(Exception): pass
 for at in (0, 1, 2, 17, 38, 39):
     def tick(i, h):

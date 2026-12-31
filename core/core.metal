@@ -1,4 +1,4 @@
-// Dream core: the writing pass of Qwen4-35B-A3B, steps of a layer melted together. T tokens (1 to 8) go through at once.
+// Carry-on core: the writing pass of Qwen4-35B-A3B, steps of a layer melted together. T tokens (1 to 8) go through at once.
 #pragma METAL internals : enable
 #include <metal_stdlib>
 using namespace metal;

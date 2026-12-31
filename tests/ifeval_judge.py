@@ -1,6 +1,6 @@
 """Judges results/ifeval-*.jsonl with Google's own code (strict: the answer as it is)."""
 import glob, json, os, sys
-B = os.path.expanduser("~/.cache/dream-engine/bench"); sys.path.insert(0, B)
+B = os.path.expanduser("~/.cache/carry-on/bench"); sys.path.insert(0, B)
 import nltk; nltk.download("punkt", quiet=True); nltk.download("punkt_tab", quiet=True)
 from instruction_following_eval import evaluation_lib as lib
 inp = lib.read_prompt_list(f"{B}/ifeval.jsonl")

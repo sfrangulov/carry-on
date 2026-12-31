@@ -1,4 +1,4 @@
-# Dream engine: Qwen4-35B-A3B on a 16 GB M2 Pro
+# Carry-on: Qwen4-35B-A3B on a 16 GB M2 Pro
 
 The full model in the same 4 bits as on a Mac with 48 GB and more, no experts skipped, in 5.8 GB of memory instead of about 35. Our own engine: MLX with kernels of ours reads the text, a Metal core of about 600 lines writes the answer.
 
@@ -6,11 +6,11 @@ The full model in the same 4 bits as on a Mac with 48 GB and more, no experts sk
 
 ```
 uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python dream.py pack MODEL ~/.cache/dream-engine/qwen4-35b-a3b-4bit-half     # once, a minute, 30 GB
+.venv/bin/python carry.py pack MODEL ~/.cache/carry-on/qwen4-35b-a3b-4bit-half     # once, a minute, 30 GB
 .venv/bin/python studies/fetch_head.py                                                  # once, 1.7 GB: the look-ahead head, which the MLX build leaves out
-.venv/bin/python dream.py head ~/.cache/dream-engine/head-bf16.safetensors             # once, 143 MB of it stay
-./dream chat                 # in the terminal: /file, /think, /new, /quit
-./dream serve                # OpenAI chat API at http://127.0.0.1:8765/v1
+.venv/bin/python carry.py head ~/.cache/carry-on/head-bf16.safetensors             # once, 143 MB of it stay
+./carry-on chat                 # in the terminal: /file, /think, /new, /quit
+./carry-on serve                # OpenAI chat API at http://127.0.0.1:8765/v1
 ```
 
 MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed. The head comes from `Qwen/Qwen4-35B-A3B` at c93e56b; without it everything works, only slower. The core builds itself with clang at the first start (Xcode command line tools).
@@ -24,7 +24,7 @@ MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed. T
 | `--no-think` | answers without thoughts |
 | `--no-save` | nothing is written to the disk |
 
-Long texts read once are kept in `~/.cache/dream-engine/states-half` (token numbers and the model's state, up to 6 GB, on this Mac only): the text can be restored from them, so use `--no-save` for private papers. The server listens on this Mac only and refuses pages from other sites.
+Long texts read once are kept in `~/.cache/carry-on/states-half` (token numbers and the model's state, up to 6 GB, on this Mac only): the text can be restored from them, so use `--no-save` for private papers. The server listens on this Mac only and refuses pages from other sites.
 
 ## Results, 2026-12-30
 
@@ -133,4 +133,4 @@ So the loss is not proven and neither is equal quality. `tests/humaneval.py` rep
 
 ## Files
 
-`dream.py` weights, pool, reading, writing loop; `look.py` sparse attention for reading; `core/` and `core.py` the Metal core; `talk.py` chat template, saved states, tools; `serve.py` chat and server. `tests/` exactness, quality, server; `measure/` speed; `versus/` rivals and power (`versus/all.sh` runs everything); `studies/` experiments of the way here, some need older commits.
+`carry.py` weights, pool, reading, writing loop; `look.py` sparse attention for reading; `core/` and `core.py` the Metal core; `talk.py` chat template, saved states, tools; `serve.py` chat and server. `tests/` exactness, quality, server; `measure/` speed; `versus/` rivals and power (`versus/all.sh` runs everything); `studies/` experiments of the way here, some need older commits.

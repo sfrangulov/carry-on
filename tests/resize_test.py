@@ -1,11 +1,11 @@
 """resize_test.py: the pool changes its size in the middle of an answer; the text and the logits must stay bit for bit, and the memory must really go back."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import time, numpy as np, mlx.core as mx, dream
+import time, numpy as np, mlx.core as mx, carry
 from talk import copied
 from transformers import AutoTokenizer
 from subprocess import run
 def mb(): return int(run(["footprint", "-p", str(__import__("os").getpid())], capture_output=True, text=True).stdout.split("Footprint: ")[1].split()[0])
-e = dream.Engine(gb=4.0); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read())[:1500]; st = e.fresh(); e.read(ids[:-4], st); tail = e.tail
+e = carry.Engine(gb=4.0); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read())[:1500]; st = e.fresh(); e.read(ids[:-4], st); tail = e.tail
 def go(sizes):
     e.tail = tail; out, seen, i = [], [], 0; g = e.write(ids[-4:], copied(st), len(ids) - 4, 120, (), ids[:-4]); step = None
     for b in g:

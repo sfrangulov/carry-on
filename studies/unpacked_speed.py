@@ -1,7 +1,7 @@
 """Unpack the weights of a layer once and multiply plainly, or multiply by the packed ones every time? Shapes of the model, 512 and 2,048 tokens."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import time, numpy as np, mlx.core as mx, dream
-e = dream.Engine(gb=1.4); e.pool.load(2, 0); rng = np.random.default_rng(0); l, a = e.layers[2], e.layers[3]
+import time, numpy as np, mlx.core as mx, carry
+e = carry.Engine(gb=1.4); e.pool.load(2, 0); rng = np.random.default_rng(0); l, a = e.layers[2], e.layers[3]
 def clock(f, n=8):
     mx.eval(f()); t = time.perf_counter()
     for _ in range(n): mx.eval(f())

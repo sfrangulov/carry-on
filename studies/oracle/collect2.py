@@ -1,9 +1,9 @@
-"""collect2.py OUT TOKENS FEATURES [KINDS]: as collect.py, over open sets of talks in the model's own chat format (~/.cache/dream-engine/oracle-texts, see SOURCES.md).
+"""collect2.py OUT TOKENS FEATURES [KINDS]: as collect.py, over open sets of talks in the model's own chat format (~/.cache/carry-on/oracle-texts, see SOURCES.md).
 FEATURES, by commas: none; hidden: the last row before the words; streams: the four streams it comes from; 4, 14...: what enters the router of that layer. Every one a file of its own, so that training can map it."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 3)[0])
-import ast, glob, gzip, json, os, random, time, numpy as np, mlx.core as mx, pyarrow.parquet as pq, dream
+import ast, glob, gzip, json, os, random, time, numpy as np, mlx.core as mx, pyarrow.parquet as pq, carry
 from transformers import AutoTokenizer
-out, N, feats = sys.argv[1], int(sys.argv[2]), sys.argv[3].split(","); only = set(sys.argv[4].split(",")) if len(sys.argv) > 4 else None; P = 4096; T = os.path.expanduser("~/.cache/dream-engine/oracle-texts"); os.makedirs(out, exist_ok=True)
+out, N, feats = sys.argv[1], int(sys.argv[2]), sys.argv[3].split(","); only = set(sys.argv[4].split(",")) if len(sys.argv) > 4 else None; P = 4096; T = os.path.expanduser("~/.cache/carry-on/oracle-texts"); os.makedirs(out, exist_ok=True)
 def chats():
     rnd = random.Random(0); res = {k: [] for k in ("ru", "en", "code", "tools")}
     for r in pq.read_table(f"{T}/GrandMaster-PRO-MAX/data/test-00000-of-00001.parquet", columns=["conversation", "answer_lang"]).to_pylist():
@@ -24,9 +24,9 @@ def chats():
     for v in res.values(): rnd.shuffle(v)
     return res
 if __name__ == "__main__":
-    e = dream.Engine(gb=2.0); tok = AutoTokenizer.from_pretrained(e.model_path); got, keep, routes, x = 0, e.pool.keep, {}, {}; mid = [int(f) for f in feats if f.isdigit()]
+    e = carry.Engine(gb=2.0); tok = AutoTokenizer.from_pretrained(e.model_path); got, keep, routes, x = 0, e.pool.keep, {}, {}; mid = [int(f) for f in feats if f.isdigit()]
     e.pool.keep = lambda layer, s: (routes.__setitem__(layer, np.sort(s, 1).astype(np.uint8)), keep(layer, s))[1]
-    class Spy(dream.nn.Module):
+    class Spy(carry.nn.Module):
         def __init__(s, g, i): super().__init__(); s.g, s.i = g, i
         def __call__(s, v): x.setdefault(s.i, []).append(v.reshape(-1, 2048)); return s.g(v)
     for i in mid: e.layers[i].mlp.gate = Spy(e.layers[i].mlp.gate, i)

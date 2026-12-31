@@ -1,7 +1,7 @@
 """train3.py DATA SECONDS OUT VARIANT...: the oracle as it will live in the engine: the last words and the experts of the words before name the experts of the next word.
 VARIANT: words:slow:width[:share], e.g. 4:64:1024: embeddings of the last 4 tokens, experts of the last 64 tokens fading with a half-life of 20 beside those of the very last, 1,024 wide."""
 import sys; sys.path[:0] = [__file__.rsplit("/", 3)[0], __file__.rsplit("/", 1)[0]]
-import glob, time, numpy as np, mlx.core as mx, mlx.nn as nn, mlx.optimizers as opt, dream
+import glob, time, numpy as np, mlx.core as mx, mlx.nn as nn, mlx.optimizers as opt, carry
 from concurrent.futures import ProcessPoolExecutor
 from mlx.utils import tree_flatten
 from train2 import E, P, WARM, ready
@@ -16,7 +16,7 @@ class Data:
     def __init__(s, folder):
         fs = [f for f in sorted(glob.glob(f"{folder}/*.npz")) if ".part" not in f]
         with ProcessPoolExecutor(8) as ex: list(ex.map(ready, fs))
-        kind = lambda f: f[:-4].rsplit("-", 1)[1]; s.kinds = [kind(f) for f in fs]; z = [np.load(f) for f in fs]; s.ids, s.routes = [x["ids"] for x in z], [x["routes"] for x in z]; s.held = [np.load(f[:-4] + ".pool.npy", mmap_mode="r") for f in fs]; s.rows = dream.Rows(f"{dream.HOME}/embed.safetensors")
+        kind = lambda f: f[:-4].rsplit("-", 1)[1]; s.kinds = [kind(f) for f in fs]; z = [np.load(f) for f in fs]; s.ids, s.routes = [x["ids"] for x in z], [x["routes"] for x in z]; s.held = [np.load(f[:-4] + ".pool.npy", mmap_mode="r") for f in fs]; s.rows = carry.Rows(f"{carry.HOME}/embed.safetensors")
         s.test = [i for k in sorted(set(s.kinds)) for i in [j for j, x in enumerate(s.kinds) if x == k][:2]]; s.train = [i for i in range(len(fs)) if i not in s.test]   # the first two of a kind: the same judges however much is collected
     def batch(s, i, t, words, slow):
         t = np.sort(t); e = s.rows(np.stack([s.ids[i][t - k] for k in range(words)], 1)).astype(mx.float32); f = None

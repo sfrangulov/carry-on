@@ -1,9 +1,9 @@
 """empty.py [ROUNDS]: what do the steps of a pass cost that do nothing? The same tokens again and again, every expert in the pool, the run ahead encoded 0, 1 or 2 layers deep and never used. Median GPU time of a pass."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import numpy as np, dream, core
+import numpy as np, carry, core
 from transformers import AutoTokenizer
 from talk import copied
-e = dream.Engine(gb=3.0); e.home = 0; tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read()); n = 300; st = e.fresh(); e.read(ids[:n], st); c = core.Core(e); res = {}
+e = carry.Engine(gb=3.0); e.home = 0; tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read()); n = 300; st = e.fresh(); e.read(ids[:n], st); c = core.Core(e); res = {}
 for r in range(int(sys.argv[1]) if len(sys.argv) > 1 else 3):
     for T in (1, 2, 4):
         for deep in (0, 1, 2):

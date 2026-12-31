@@ -1,8 +1,8 @@
 """ours.py GB TOKENS TASK[,TASK] [BLOCK] [PACE]: our engine on the same questions, its speed, memory and power."""
 import os, signal, sys, time; signal.alarm(170); sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
-from tasks import TASKS; from power import Power; import dream
+from tasks import TASKS; from power import Power; import carry
 from transformers import AutoTokenizer
-rule = float(os.environ.get("HOME_RULE", 0)); gb, N, block = float(sys.argv[1]), int(sys.argv[2]), int(sys.argv[4]) if len(sys.argv) > 4 else 8; pace = float(sys.argv[5]) if len(sys.argv) > 5 else 0; e = dream.Engine(gb=gb); tok = AutoTokenizer.from_pretrained(e.model_path); print(f"ours, {gb:g} GB for experts, block {block}, pace {pace or 'full'}, {'exact' if not rule else f'empty chairs up to {rule:g}'}:", flush=True)
+rule = float(os.environ.get("HOME_RULE", 0)); gb, N, block = float(sys.argv[1]), int(sys.argv[2]), int(sys.argv[4]) if len(sys.argv) > 4 else 8; pace = float(sys.argv[5]) if len(sys.argv) > 5 else 0; e = carry.Engine(gb=gb); tok = AutoTokenizer.from_pretrained(e.model_path); print(f"ours, {gb:g} GB for experts, block {block}, pace {pace or 'full'}, {'exact' if not rule else f'empty chairs up to {rule:g}'}:", flush=True)
 for name in sys.argv[3].split(","):
     ids = tok.encode(tok.apply_chat_template([{"role": "user", "content": TASKS[name]}], tokenize=False, add_generation_prompt=True, enable_thinking=False), add_special_tokens=False)
     def go(n):

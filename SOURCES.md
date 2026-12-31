@@ -7,7 +7,7 @@ Checked at the source on 2026-12-31 (GitHub and Hugging Face APIs, licence files
 | `Qwen/Qwen4-35B-A3B` at c93e56b (weights of the look-ahead head) | head.safetensors, made from it by us | Apache-2.0 | No. Published weights made from it need the licence text and a note of what was changed |
 | `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed | the model, repacked by us | Apache-2.0 | No, the same |
 | `unsloth/Qwen4-35B-A3B-GGUF` | only to compare with llama.cpp | Apache-2.0 | No |
-| mlx, mlx-lm, mlx-vlm | the engine runs on them; `Norm`, `select` and `branch` in `dream.py` follow mlx-vlm's formulas | MIT | No. Keep their copyright notice with the code |
+| mlx, mlx-lm, mlx-vlm | the engine runs on them; `Norm`, `select` and `branch` in `carry.py` follow mlx-vlm's formulas | MIT | No. Keep their copyright notice with the code |
 | transformers | tokenizer; its source files as texts for training | Apache-2.0 | No |
 | numpy | arrays | BSD-3-Clause and parts under others | No |
 | macmon | power in the measurements | MIT | No |

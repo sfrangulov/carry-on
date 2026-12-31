@@ -1,8 +1,8 @@
 """Where do the core and MLX part? After one token: relative error of what each layer left in its state."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import numpy as np, mlx.core as mx, dream, core
+import numpy as np, mlx.core as mx, carry, core
 from transformers import AutoTokenizer
-e = dream.Engine(gb=4.0); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read() * 20); n = 200
+e = carry.Engine(gb=4.0); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open("README.md").read() * 20); n = 200
 st = e.fresh(); e.read(ids[:n], st); c = core.Core(e); c.begin(st, n); e.V.exact = True
 st2 = e.fresh(); e.read(ids[:n], st2)          # the same reading once more: MLX against itself with its fast maths
 r = lambda a, b: float(np.linalg.norm(a.astype(np.float64) - b) / (np.linalg.norm(b.astype(np.float64)) + 1e-9))

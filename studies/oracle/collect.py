@@ -1,8 +1,8 @@
 """collect.py OUT TOKENS: what the model's experts are for every token of real texts, with what is known before the token is computed: the last hidden row of the token before it. Pieces of 4,096 tokens, each a talk of its own."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 3)[0])
-import glob, json, os, time, numpy as np, mlx.core as mx, dream
+import glob, json, os, time, numpy as np, mlx.core as mx, carry
 from transformers import AutoTokenizer
-out, N = sys.argv[1], int(sys.argv[2]); P = 4096; e = dream.Engine(gb=2.0); tok = AutoTokenizer.from_pretrained(e.model_path); os.makedirs(out, exist_ok=True); site = glob.glob(".venv/lib/python3*/site-packages")[0]
+out, N = sys.argv[1], int(sys.argv[2]); P = 4096; e = carry.Engine(gb=2.0); tok = AutoTokenizer.from_pretrained(e.model_path); os.makedirs(out, exist_ok=True); site = glob.glob(".venv/lib/python3*/site-packages")[0]
 def texts():   # public texts only, kinds in turn
     ans = [json.loads(l) for l in open("results/humaneval.jsonl")]; ans = [a["text"] for a in ans if a["rule"] == 0]; talk = "\n\n".join(ans); book = open(os.path.expanduser("~/projects/claude-code-handbook-ru/README.md"), encoding="utf-8").read()
     code = [open(f, encoding="utf-8").read() for f in sorted(glob.glob(f"{site}/mlx_vlm/models/*/language.py") + glob.glob(f"{site}/transformers/models/*/modeling_[a-d]*.py"))[::7]]

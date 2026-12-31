@@ -1,4 +1,4 @@
-// Dream core, the processor's side: one command buffer per pass. The GPU never leaves it: at each layer it says which experts it wants
+// Carry-on core, the processor's side: one command buffer per pass. The GPU never leaves it: at each layer it says which experts it wants
 // and spins on a flag until the SSD has brought them. Weights and pool are the memory of MLX, shared without copies.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>

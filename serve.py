@@ -1,4 +1,4 @@
-"""dream chat | dream serve [--port 8765]: Qwen4-35B-A3B on this Mac, in the terminal or for programs that speak the OpenAI chat API.
+"""carry-on chat | carry-on serve [--port 8765]: Qwen4-35B-A3B on this Mac, in the terminal or for programs that speak the OpenAI chat API.
 One model, one answer at a time; others wait their turn. Without work for --idle minutes the model leaves the memory and comes back in about two seconds."""
 import argparse, json, os, queue, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -105,7 +105,7 @@ def chat(worker, effort):
         messages.append({"role": "assistant", "content": text, **({"reasoning_content": think} if think else {})})
 
 if __name__ == "__main__":
-    a = argparse.ArgumentParser(prog="dream", description=__doc__); a.add_argument("mode", choices=["chat", "serve"]); a.add_argument("--port", type=int, default=8765); a.add_argument("--pace", type=float, default=0, help="not more tokens a second than this: the Mac stays cooler"); a.add_argument("--gb", type=float, default=4.0, help="memory for experts at most, 1.4 to 8: 4 is calm, 6 is quicker, 8 the quickest while little else is open; less while the Mac stays short of memory"); a.add_argument("--quick", action="store_true", help="do not wait for experts with a small say: quicker, and the answers differ a little from the exact model"); a.add_argument("--idle", type=float, default=15, help="minutes without work before the model leaves the memory, 0: never"); a.add_argument("--no-think", action="store_true"); a.add_argument("--no-save", action="store_true", help="do not keep states of long texts on the disk"); o = a.parse_args()
+    a = argparse.ArgumentParser(prog="carry-on", description=__doc__); a.add_argument("mode", choices=["chat", "serve"]); a.add_argument("--port", type=int, default=8765); a.add_argument("--pace", type=float, default=0, help="not more tokens a second than this: the Mac stays cooler"); a.add_argument("--gb", type=float, default=4.0, help="memory for experts at most, 1.4 to 8: 4 is calm, 6 is quicker, 8 the quickest while little else is open; less while the Mac stays short of memory"); a.add_argument("--quick", action="store_true", help="do not wait for experts with a small say: quicker, and the answers differ a little from the exact model"); a.add_argument("--idle", type=float, default=15, help="minutes without work before the model leaves the memory, 0: never"); a.add_argument("--no-think", action="store_true"); a.add_argument("--no-save", action="store_true", help="do not keep states of long texts on the disk"); o = a.parse_args()
     w = Worker(gb=o.gb, save=not o.no_save, pace=o.pace, quick=o.quick); w.idle = o.idle
     if o.mode == "chat": chat(w, "off" if o.no_think else "high")
     else:

@@ -1,10 +1,10 @@
 """lean_test.py: a talk over 16,384 tokens, where the core gives its copy of the attention's memory back after every answer: the next answers must be the same as without that."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import glob, os, subprocess, dream
+import glob, os, subprocess, carry
 from talk import copied
 from transformers import AutoTokenizer
 mb = lambda: int(subprocess.run(["footprint", "-p", str(os.getpid())], capture_output=True, text=True).stdout.split("Footprint: ")[1].split()[0])
-e = dream.Engine(gb=2.0); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open(glob.glob(".venv/lib/python3*/site-packages/mlx_vlm/models/qwen4_exp/language.py")[0]).read())[:17000]; st = e.fresh(); e.read(ids[:-4], st); tail = e.tail; core = e.core = dream.core_of(e); real = core.l.core_lean
+e = carry.Engine(gb=2.0); tok = AutoTokenizer.from_pretrained(e.model_path); ids = tok.encode(open(glob.glob(".venv/lib/python3*/site-packages/mlx_vlm/models/qwen4_exp/language.py")[0]).read())[:17000]; st = e.fresh(); e.read(ids[:-4], st); tail = e.tail; core = e.core = carry.core_of(e); real = core.l.core_lean
 def talk():
     e.tail = tail; s, text, out, sizes = copied(st), list(ids), [], []
     for k in range(3):   # three answers in a row, each on the state the one before has left

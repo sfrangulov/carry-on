@@ -1,9 +1,9 @@
 """read_ops.py [TOKENS]: every operation of a recurrent layer and of an attention layer while reading, by itself, in ms for a chunk."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import time, numpy as np, mlx.core as mx, mlx.nn as nn, dream
+import time, numpy as np, mlx.core as mx, mlx.nn as nn, carry
 from mlx_vlm.models.qwen4_exp import language as L
 from mlx_vlm.models.qwen3_5 import gated_delta
-T = int(sys.argv[1]) if len(sys.argv) > 1 else 512; e = dream.Engine(gb=1.4); rng = np.random.default_rng(0); r = lambda *s: mx.array(rng.normal(size=s).astype(np.float16)); l, a = e.layers[2], e.layers[3]; h, x = r(1, T, 8192), r(1, T, 2048); mx.eval(h, x); inv = L._row_invariant_quantized_projection
+T = int(sys.argv[1]) if len(sys.argv) > 1 else 512; e = carry.Engine(gb=1.4); rng = np.random.default_rng(0); r = lambda *s: mx.array(rng.normal(size=s).astype(np.float16)); l, a = e.layers[2], e.layers[3]; h, x = r(1, T, 8192), r(1, T, 2048); mx.eval(h, x); inv = L._row_invariant_quantized_projection
 def ms(f, n=12):
     mx.eval(f()); mx.eval(f()); t = time.perf_counter()
     for _ in range(n): mx.eval(f())

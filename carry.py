@@ -1,4 +1,4 @@
-"""Dream engine: a big model on a small Mac. The full Qwen4-35B-A3B, 4 bits, no experts skipped, in a few GB of memory.
+"""Carry-on: a big model on a small Mac. The full Qwen4-35B-A3B, 4 bits, no experts skipped, in a few GB of memory.
 
 One pool of memory holds experts; the SSD writes straight into it, the GPU reads straight from it.
 Reading a text: the text stands still and the model rides past it, layer after layer, the next one coming from the SSD meanwhile.
@@ -6,7 +6,7 @@ Writing: the pool keeps the experts asked for last; what the text has already sa
 While the SSD brings an expert the GPU runs ahead without it, only to learn which experts to order next (core/core.mm).
 Reading uses mlx-vlm's layers; the pool, the ride, the loop and the Metal core that writes are ours.
 
-  dream.py pack MODEL OUT      MLX build of the model -> files laid out for this engine
+  carry.py pack MODEL OUT      MLX build of the model -> files laid out for this engine
 """
 import collections, concurrent.futures as cf, ctypes, fcntl, glob, json, mmap, os, struct, sys, threading, time, types
 import mlx.core as mx, mlx.nn as nn, numpy as np
@@ -18,7 +18,7 @@ from mlx_vlm.models.switch_layers import QuantizedSwitchLinear, SwitchGLU
 from look import best, look
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HOME = os.path.expanduser("~/.cache/dream-engine/qwen4-35b-a3b-4bit-half")   # scales and biases in float16: an M2 has no bfloat16 in hardware
+HOME = os.path.expanduser("~/.cache/carry-on/qwen4-35b-a3b-4bit-half")   # scales and biases in float16: an M2 has no bfloat16 in hardware
 EXPERTS, LAYERS, STEP, BLOCK, SMALL, TAIL = 256, 40, 512, 8, 100, 256; WIDE = 2048; AHEAD = 1; DENSE = 2048
 # one expert on the disk: three matrices, each with its scales and biases, one after another, whole pages
 PARTS = [(p, k) for p in ("gate_proj", "up_proj", "down_proj") for k in ("weight", "scales", "biases")]

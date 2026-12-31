@@ -1,8 +1,8 @@
 """What costs time in the attention of a long talk: choosing the blocks or looking at them? 512 new tokens after many."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
-import time, numpy as np, mlx.core as mx, dream
+import time, numpy as np, mlx.core as mx, carry
 from talk import copied
-e = dream.Engine(gb=1.4); s = e.layers[3].self_attn; rng = np.random.default_rng(0); new = lambda L: mx.array(rng.normal(size=(1, L, 2048)).astype(np.float16)); y = new(512); mx.eval(y); st = e.fresh()[3]; at = 0
+e = carry.Engine(gb=1.4); s = e.layers[3].self_attn; rng = np.random.default_rng(0); new = lambda L: mx.array(rng.normal(size=(1, L, 2048)).astype(np.float16)); y = new(512); mx.eval(y); st = e.fresh()[3]; at = 0
 def clock(f, n=5):
     mx.eval(f()); t = time.perf_counter()
     for _ in range(n): mx.eval(f())
