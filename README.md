@@ -1,6 +1,6 @@
 # Carry-on: running the Qwen4-35B-A3B language model on a computer with 16 GB of memory
 
-S. Frangulov. Version of 31 December 2026. Code: [github.com/sfrangulov/carry-on](https://github.com/sfrangulov/carry-on), MIT licence. По-русски: [README.ru.md](README.ru.md).
+S. Frangulov. Idea: S. Frangulov and Claude (Anthropic). Version of 31 December 2026. Code: [github.com/sfrangulov/carry-on](https://github.com/sfrangulov/carry-on), MIT licence. По-русски: [README.ru.md](README.ru.md).
 
 *Installation and use are described in [Appendix A](#appendix-a-installation-and-use), the way to repeat the measurements in [Appendix B](#appendix-b-repeating-the-measurements).*
 
@@ -20,7 +20,11 @@ Reading the required experts from storage is not enough by itself. At the measur
 
 ### 1.2. Existing solutions
 
-Running models larger than main memory by loading weights from flash memory on demand is studied in [3]. Among open engines, llama.cpp [4] (the CPU computes the experts, some of them are kept in a cache) and mlx-vlm [5] (the `moe_offload` mode) offer similar features. Both run on the computer used here but generate fewer than 10 tokens per second (Section 3.2).
+Running models larger than main memory by loading weights from flash memory on demand is studied in [3]. Among open engines, llama.cpp [4] (the CPU computes the experts, some of them are kept in a cache) and mlx-vlm [5] (the `moe_offload` mode) offer similar features. Both were measured on the computer used here and generate fewer than 10 tokens per second (Section 3.2).
+
+Several works published in 2026 are close to this one. An extension of the Strata engine [15] (DGX Spark, 128 GB) reads missing experts from the SSD directly into memory that the GPU can access. Meanwhile the GPU computes the experts already in memory and the answers do not change. DeepInfer-Mac [16] works in a similar way on Apple Silicon. The streamlx engine [18] for Apple Silicon overlaps reading with computation and preserves the answers of the original model. The overlap was also added to oMLX [19]. Edge0 [17] runs a 35B-class model from the SSD, some of its experiments were made on an M2 with 16 GB. It replaces the usual choice of experts by a trained predictor, so its answers differ from those of the original model. The speed of these engines was not measured in this work.
+
+To start reading early, engines usually predict which experts the next layer will choose by applying the router of that layer to the current state [15, 20]. In [21] the predicted experts are also computed in place of the chosen ones. In Carry-on the GPU computes the next layer itself without the missing expert and then discards the result (Section 2.3, item 3). This technique was not found in the works listed, but the review does not claim to be complete. The two ways of prediction were not compared.
 
 ### 1.3. Aim and contributions
 
@@ -284,7 +288,7 @@ Bitwise agreement and closeness to float32 confirm that the computation is corre
 
 1. **One computer.** All measurements were made on one M2 Pro with 16 GB. Other Apple Silicon models were not tested.
 2. **Number of runs.** The other engines, the agent task and the experiments with long contexts were run once each. Their variance was not estimated.
-3. **Comparison of engines.** llama.cpp uses another 4-bit build of the same model, UD-IQ4_XS, with a slightly lower perplexity. No comparison was made with an 8 GB pool.
+3. **Comparison of engines.** llama.cpp uses another 4-bit build of the same model, UD-IQ4_XS, with a slightly lower perplexity. No comparison was made with an 8 GB pool. The speed of streamlx, oMLX, Edge0 and DeepInfer-Mac, which are built in a similar way, was not measured on this computer.
 4. **Mixed versions of the weights.** Tables 3, 4, 9, 10 and 11 were obtained with the original weights. With the new weights the speed on two tasks and the benchmarks of Table 8 were measured again.
 5. **No reference model.** The full model in 16 bits was not available for comparison. The same quantized weights in float32 served as the reference.
 6. **Sample size.** Samples of 100 to 200 tasks cannot reliably reveal differences of a few percentage points. The six facts of Table 11 show that the context is preserved, not how well the model reasons over it.
@@ -304,6 +308,12 @@ Directions for further work:
 - several answers generated at once with the weights read once for all;
 - an end to reasoning when the answer no longer changes;
 - processing of prompts without MLX, which would save 0.28 GB at most.
+
+## Contributions and use of AI
+
+The idea of this work belongs to S. Frangulov and Claude (Opus 5.6, Anthropic). S. Frangulov set the task and the requirements: an engine of its own, exact computation, moderate heat, repeatable measurements and public benchmarks. S. Frangulov also proposed to focus the search on deliberately absurd ideas, made the decisions and is responsible for the content of the work. Claude, working in Claude Code, proposed the techniques, wrote the code, ran the measurements and prepared the text. Codex (OpenAI) edited the Russian version.
+
+Scientific publishers and archives do not accept AI as an author. The author line therefore names S. Frangulov only and the contribution of Claude is described in this section.
 
 ## Availability of code and data
 
@@ -325,6 +335,13 @@ The code is published under the MIT licence (`LICENSE`). The weights of the mode
 12. Cobbe K., Kosaraju V., Bavarian M. et al. Training Verifiers to Solve Math Word Problems. 2021. [arXiv:2110.14168](https://arxiv.org/abs/2110.14168).
 13. Zhou J., Lu T., Mishra S. et al. Instruction-Following Evaluation for Large Language Models. 2023. [arXiv:2311.07911](https://arxiv.org/abs/2311.07911).
 14. Issue 15 in the Qwen4 repository. [github.com/QwenLM/Qwen4/issues/15](https://github.com/QwenLM/Qwen4/issues/15).
+15. Nishiuchi H., Ohta T. Expert Tiering on Unified Memory: Running a 188 GB Mixture-of-Experts Model on a 128 GB GPU Workstation. 2026. [arXiv:2612.15161](https://arxiv.org/abs/2612.15161).
+16. Li H., Fang T., Ma R. DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop. 2026. [arXiv:2610.36564](https://arxiv.org/abs/2610.36564).
+17. Lin Y., Wang Y., Cai R. et al. The Other Half of the Memory Wall: Serving 35B MoEs from SSD with Trained Routing Prediction. 2026. [arXiv:2609.18063](https://arxiv.org/abs/2609.18063).
+18. streamlx. [github.com/srcterm/streamlx](https://github.com/srcterm/streamlx).
+19. oMLX, pull request 4037. [github.com/jundot/omlx/pull/4037](https://github.com/jundot/omlx/pull/4037).
+20. Eliseev A., Mazur D. Fast Inference of Mixture-of-Experts Language Models with Offloading. 2023. [arXiv:2312.17238](https://arxiv.org/abs/2312.17238).
+21. Madan V., Singhania P., Bhatele A. et al. Speculating Experts Accelerates Inference for Mixture-of-Experts. 2026. [arXiv:2603.19289](https://arxiv.org/abs/2603.19289).
 
 ## Appendix A. Installation and use
 

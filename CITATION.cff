@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "If you use this work, please cite it as below."
+type: software
+title: "Carry-on: running the Qwen4-35B-A3B language model on a computer with 16 GB of memory"
+abstract: >-
+  An inference engine that runs the mixture-of-experts model Qwen4-35B-A3B (32.2 GB in 4 bits) on an Apple M2 Pro
+  with 16 GB of unified memory without skipping experts or changing the result of the computation. Frequently used
+  experts stay in a pool of limited size, the others are read from the SSD while the GPU computes. With a 4 GB pool
+  the engine takes 6.0 GB of memory and generates 38 to 44 tokens per second, with an 8 GB pool 57 to 77. All
+  measurements were made on one computer. The article is in README.md (English) and README.ru.md (Russian), raw
+  results are in results/ and versus/. Use of AI: the idea belongs to S. Frangulov and Claude (Opus 5.6, Anthropic);
+  Claude, working in Claude Code, proposed the techniques, wrote the code, ran the measurements and prepared the
+  text; Codex (OpenAI) edited the Russian version. S. Frangulov set the task and the requirements, made the decisions
+  and is responsible for the content.
+authors:
+  - family-names: Frangulov
+    given-names: Sergei
+    alias: sfrangulov
+version: "1.0"
+date-released: 2026-12-31
+license: MIT
+repository-code: "https://github.com/sfrangulov/carry-on"
+keywords:
+  - large language models
+  - mixture of experts
+  - limited memory
+  - weight offloading to SSD
+  - speculative decoding
+  - quantization
+  - Apple Silicon
+  - Metal
