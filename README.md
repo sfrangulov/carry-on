@@ -116,7 +116,7 @@ Until this day the engine ran the usual MLX build: 4 bits for everything but the
 | English, article on lighthouses, 5 pieces | 8.14 | | **6.84** | |
 | Python, another file, 5 pieces | 1.826 | | **1.591** | |
 
-The first two texts served to choose the layers, the last three only to check the choice. For a repetition `studies/weights_texts.py` brings the last three at fixed revisions. The figures above were taken on the same articles as another program had cut them out, so expect a small difference. Each group of layers alone in 8 bits, Russian, 3 pieces (`studies/finer_test.py`):
+The first two texts served to choose the layers, the last three only to check the choice. For a repetition `studies/weights_texts.py` brings the last three at fixed revisions. The figures above were taken on the same articles as another program had cut them out, so expect a small difference. The measurement has not been repeated on the fixed revisions yet. Each group of layers alone in 8 bits, Russian, 3 pieces (`studies/finer_test.py`):
 
 | Group | Perplexity, 8.33 without | More memory |
 |---|---|---|
@@ -157,7 +157,7 @@ The chat and the server hold these words back: a token with such letters gets 4 
 
 ## Quick mode
 
-`--quick` leaves the chair of a missing expert empty when its say in the layer is small (the root of the sum of the squared shares left out stays below 0.09). It writes about 15% quicker at 4 GB. The answers are then those of a slightly different model and depend on what happens to lie in memory: of 65 answers only 14 were the same in two rounds. The tests above show no loss, but they are too small to prove there is none. That is why it is off by default and why its figures stand apart.
+`--quick` leaves the chair of a missing expert empty when its say in the layer is small (the root of the sum of the squared shares left out stays below 0.09). It writes about 15% quicker at 4 GB. The answers are then those of a slightly different model and depend on what happens to lie in memory: of 65 answers only 14 were the same in two rounds. The tests below show no loss, but they are too small to prove there is none. That is why it is off by default and why its figures stand apart.
 
 ## Speed, 2026-12-31
 
@@ -247,9 +247,9 @@ One run each. Six facts are few: this shows that nothing is lost on the way, not
 
 The table starts with an empty engine, so the whole text is read at once. An agent's talk grows bit by bit and never pays this in one go, unless its state was lost.
 
-**In pi.** Two small tasks with hidden tests (`tests/pi_test.py`), 2026-12-31, mains power, `--gb 4`, thoughts low, five runs in a row: 4 solved, 82 to 220 s, mean 153, 3,081 tokens written on average. The lost run failed the three tests of what the function returns; what the script prints was right. Its files are gone, so the cause is not known for sure. Earlier runs on the first task alone, with a longer prompt and partly on battery: thoughts high solved it but took over 4 minutes, low solved 1 of 2 (the other was stopped at 4 minutes), off solved 1 of 2 and said "all tests passed" about the one it lost.
+**In pi.** Two small tasks with hidden tests (`tests/pi_test.py`), 2026-12-31, mains power, `--gb 4`, thoughts low, five runs in a row: 4 solved, 82 to 220 s, mean 153, 3,081 tokens written on average. The lost run failed the three tests of what the function returns; what the script prints was right. Its files are gone, so the cause is not known for sure. Earlier runs on the first task alone, with a longer prompt and partly on battery: thoughts high solved it but took over 4 minutes, low solved 1 of 2 (the other was stopped at 4 minutes), off solved 1 of 2 and said "all tests passed" about the one it lost. With the new weights both tasks were solved, one run each: 139 and 86 s.
 
-Neutrino-2, a model of 4.8 GB, was tried beside it: 5 of 5 on the same tasks in 87 s on average, but in long lists it repeats itself without end. It was not kept (`../neutrino-2/README.md`).
+Neutrino-2, a model of 4.8 GB, was tried beside it: 5 of 5 on the same tasks in 87 s on average, but in long lists it repeats itself without end. It was not kept.
 
 ## How it came about
 
