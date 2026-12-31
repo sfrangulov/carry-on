@@ -19,6 +19,7 @@ authors:
 version: "1.0"
 date-released: 2026-12-31
 license: MIT
+doi: 10.5281/zenodo.25845997
 repository-code: "https://github.com/sfrangulov/carry-on"
 keywords:
   - large language models

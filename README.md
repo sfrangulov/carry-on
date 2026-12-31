@@ -1,6 +1,6 @@
 # Carry-on: running the Qwen4-35B-A3B language model on a computer with 16 GB of memory
 
-S. Frangulov. Idea: S. Frangulov and Claude (Anthropic). Version of 31 December 2026. Code: [github.com/sfrangulov/carry-on](https://github.com/sfrangulov/carry-on), MIT licence. По-русски: [README.ru.md](README.ru.md).
+S. Frangulov. Idea: S. Frangulov and Claude (Anthropic). Version of 31 December 2026. Code: [github.com/sfrangulov/carry-on](https://github.com/sfrangulov/carry-on), MIT licence. DOI: [10.5281/zenodo.25845997](https://doi.org/10.5281/zenodo.25845997). По-русски: [README.ru.md](README.ru.md).
 
 *Installation and use are described in [Appendix A](#appendix-a-installation-and-use), the way to repeat the measurements in [Appendix B](#appendix-b-repeating-the-measurements).*
 

@@ -1,6 +1,6 @@
 # Carry-on: выполнение языковой модели Qwen4-35B-A3B на компьютере с 16 ГБ памяти
 
-С. Франгулов. Идея: С. Франгулов и Claude (Anthropic). Версия от 31 декабря 2026 года. Код: [github.com/sfrangulov/carry-on](https://github.com/sfrangulov/carry-on), лицензия MIT. English description: [README.md](README.md).
+С. Франгулов. Идея: С. Франгулов и Claude (Anthropic). Версия от 31 декабря 2026 года. Код: [github.com/sfrangulov/carry-on](https://github.com/sfrangulov/carry-on), лицензия MIT. DOI: [10.5281/zenodo.25845997](https://doi.org/10.5281/zenodo.25845997). English description: [README.md](README.md).
 
 *Установка и запуск описаны в [приложении А](#приложение-а-установка-и-использование), а методика воспроизведения измерений приведена в [приложении Б](#приложение-б-воспроизведение-измерений).*
 
