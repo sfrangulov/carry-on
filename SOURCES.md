@@ -23,4 +23,4 @@ Checked at the source on 2026-12-31 (GitHub and Hugging Face APIs, licence files
 | nvidia/OpenCodeInstruct | the same study | CC-BY-4.0 | Not now. NVIDIA must be named if something made from it is published |
 | claude-code-handbook-ru | test document, text for training | CC0, the user's own | No |
 
-Nothing here needs an agreement so far. The engine's own code has no licence yet: you may read it, for any other use ask the author.
+Nothing here needs an agreement so far. The engine's own code is under the MIT licence (`LICENSE`). It does not cover the model's weights, which `README.md` tells how to fetch, nor the questions and texts of others named above.
