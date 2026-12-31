@@ -1,6 +1,6 @@
 # Carry-on: Qwen4-35B-A3B in the hand luggage of a 16 GB Mac
 
-A model of 35 billion parameters that asks for about 35 GB of memory, on an M2 Pro with 16 GB. The same 4 bits as on a bigger Mac and no expert skipped. In 5.8 GB it writes 31 to 44 tokens a second, in 9.7 GB 46 to 77. The engine is our own: MLX with kernels of ours reads the text, a Metal core of about 600 lines writes the answer, the SSD brings the experts in time. After the installation it needs no network.
+A model of 35 billion parameters that asks for about 35 GB of memory, on an M2 Pro with 16 GB. No expert is skipped. The weights have 4 bits and 8 where it pays. In 6.0 GB it writes 31 to 44 tokens a second, in 9.7 GB 46 to 77. The engine is our own: MLX with kernels of ours reads the text, a Metal core of about 600 lines writes the answer, the SSD brings the experts in time. After the installation it needs no network.
 
 ## Start
 
@@ -8,16 +8,17 @@ A model of 35 billion parameters that asks for about 35 GB of memory, on an M2 P
 uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/python carry.py pack MODEL ~/.cache/carry-on/qwen4-35b-a3b-4bit-half     # once, a minute, 30 GB
 .venv/bin/python studies/fetch_head.py                                               # once, 1.7 GB: the look-ahead head, which the MLX build leaves out
-.venv/bin/python carry.py head ~/.cache/carry-on/head-bf16.safetensors              # once, 143 MB of it stay
+PACK=~/.cache/carry-on/qwen4-35b-a3b-4bit-half .venv/bin/python carry.py head ~/.cache/carry-on/head-bf16.safetensors   # once, 143 MB of it stay
+.venv/bin/python carry.py fine ~/.cache/carry-on/qwen4-35b-a3b-4bit-half FINER       # once, 2 seconds, 2 GB: 8 bits where they pay
 ./carry-on chat              # in the terminal: /file, /think, /new, /quit
 ./carry-on serve             # OpenAI chat API at http://127.0.0.1:8765/v1
 ```
 
-MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed. The head comes from `Qwen/Qwen4-35B-A3B` at c93e56b; without it everything works, only slower. The core builds itself with clang at the first start (Xcode command line tools). After these steps MODEL and `head-bf16.safetensors` can be deleted: the pack holds the tokenizer and the settings too (tried with the source hidden and the network closed).
+MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed, FINER that of `unsloth/Qwen4-35B-A3B-MLX-4bit` at ee9d210 (34.6 GB, needed for this one step). The head comes from `Qwen/Qwen4-35B-A3B` at c93e56b; without it everything works, only slower. The core builds itself with clang at the first start (Xcode command line tools). The second pack shares the experts with the first by hard links; `PACK=FOLDER` starts the engine with another pack. After these steps MODEL, FINER and `head-bf16.safetensors` can be deleted: the pack holds the tokenizer and the settings too (tried with the source hidden and the network closed).
 
 | Option | Meaning |
 |---|---|
-| `--gb 4` | memory for experts at most, the rest takes 1.8 GB more. 8 is the quickest, for a Mac with little else open. When macOS stays short of memory for 12 seconds the engine gives a quarter back, in a critical moment more, down to 2 GB; it takes the memory again between two answers. The text does not depend on it |
+| `--gb 4` | memory for experts at most, the rest takes 2 GB more. 8 is the quickest, for a Mac with little else open. When macOS stays short of memory for 12 seconds the engine gives a quarter back, in a critical moment more, down to 2 GB; it takes the memory again between two answers. The text does not depend on it |
 | `--pace 15` | not more tokens a second than this: under 8 watts in place of about 20, a cool Mac |
 | `--quick` | **not the exact model**: an expert with a small say that is not in memory is left out instead of waited for. See "Quick mode" |
 | `--idle 15` | after so many minutes without work the model leaves the memory; back in 2.4 s |
@@ -25,7 +26,7 @@ MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed. T
 | `--foreign` | Chinese and Korean words are not held back in other texts, see "Foreign words" |
 | `--no-save` | nothing is written to the disk |
 
-Long texts read once are kept in `~/.cache/carry-on/states-half` (token numbers and the model's state, up to 6 GB, on this Mac only): the text can be restored from them, so use `--no-save` for private papers. The server listens on this Mac only and refuses pages from other sites.
+Long texts read once are kept in `~/.cache/carry-on/states-fine` (token numbers and the model's state, up to 6 GB, on this Mac only): the text can be restored from them, so use `--no-save` for private papers. The server listens on this Mac only and refuses pages from other sites.
 
 ## Speed, 2026-12-31
 
@@ -53,7 +54,38 @@ In the exact mode all 65 answers were the same to the letter in both rounds and 
 
 **8 GB is for a Mac that has little else to do.** The engine then holds 9.7 GB of 16, macOS moves idle programs to the swap file. A long talk needs memory of its own. Beyond about 10 GB in all reading falls to a third, so in talks over 6,000 tokens the server gives the experts 6 GB, over 24,000 tokens 4 GB, over 70,000 tokens 3 GB. A minute after the talk they have their 8 GB back. The column "After 6,165 tokens" was measured without this rule. 10 GB was tried and is slower than 8.
 
+## Weights, 2026-12-31
+
+Until this day the engine ran the usual MLX build: 4 bits for everything but the router. It computed these weights rightly, but the weights themselves were poor. Perplexity, pieces of 1,024 tokens, the second half of each is scored (`studies/weights_test.py`), smaller is better:
+
+| Text | 4 bits everywhere | The same weights, mlx-vlm's own code | **Now** | Unsloth UD-IQ4_XS in llama.cpp |
+|---|---|---|---|---|
+| Russian, article on Baikal, 6 pieces | 7.21 | 8.18 after 3 pieces, where ours had 8.33 | **5.96** | 5.72 |
+| Python, 6 pieces | 1.607 | | **1.477** | 1.450 |
+| Russian, article on tea, 5 pieces | 9.20 | | **7.38** | |
+| English, article on lighthouses, 5 pieces | 8.14 | | **6.84** | |
+| Python, another file, 5 pieces | 1.826 | | **1.591** | |
+
+The first two texts served to choose the layers, the last three only to check the choice. Each group of layers alone in 8 bits, Russian, 3 pieces (`studies/finer_test.py`):
+
+| Group | Perplexity, 8.33 without | More memory |
+|---|---|---|
+| Hyper-connections | 6.91 | 0.17 GB |
+| Attention and recurrence | 7.55 | 0.65 GB |
+| Keys and values of the n-gram table | 8.21 | 0.01 GB |
+| Output matrix | 8.22 | 0.25 GB |
+| Token embeddings | 8.24 | none, they are read from the disk |
+| Router unpacked | 8.36 | 0.02 GB |
+| Shared expert | 8.48 | 0.06 GB |
+| All of them | 6.66 | 1.17 GB |
+
+So the hyper-connections, the embeddings and the n-gram keys and values are in 8 bits now. All groups together would bring 5.87 in place of 5.96 on the first text for 1 GB more. The experts stay as they were; Unsloth keeps a third of each in 5 bits, which was not tried here.
+
+The speed is the same, two runs each in turns: Russian 42.8 and 43.0 tokens a second before, 44.6 and 42.7 after; code 35.0 and 34.9 before, 36.1 and 36.0 after. The engine holds 5.96 GB in place of 5.79. With the old pack the changed engine gives the same bits as before (19 fingerprints of `tests/once_test.py`).
+
 ## Quality, 2026-12-31
+
+The figures of this chapter, of Spec-Bench and of the long talks were taken with the old weights.
 
 Two questions: does the engine compute the model rightly? Does the model still solve tasks?
 
@@ -148,6 +180,22 @@ Reading:
 13. **A talk lies in memory once.** MLX adds to it while it reads, the core goes on in the same place while it writes, bookmarks are only a length over it (`Memory` in `carry.py`). Before, each answer began and ended with a copy. Whoever goes on from the middle of a talk gets a place of their own, or, if little is lost, takes the place of what followed. With 61,000 tokens and 2 GB for experts the engine holds 6.0 GB while writing in place of 8.1. All numbers are the same to the bit (`tests/once_test.py`, `tests/ways_test.py`).
 14. **A long text in rides of 8,192 tokens.** The streams of a text take 16 KB a token and stood in memory twice. The cuts fall where the pieces of a whole text have theirs, so nothing changes in the numbers: 61,000 tokens at once need 6.8 GB in place of 8.9 and come at 483 tokens a second in place of 443.
 
+## How a token is chosen
+
+Thoughts are drawn at temperature 1.0, top_p 0.95, top_k 20, the answer after them at 0.7, 0.8, 20. These are the values the makers of Qwen4 advise for the two cases; `generation_config.json` holds only the first. Until 2026-12-31 the engine used it for both. What a program asks for holds for thoughts and answer alike (`tests/calm_test.py`).
+
+Broken words in Russian answers, six tasks with four draws each (`studies/slips_draw.py`, `studies/slips_count.py`). Counted are words that mix the two alphabets:
+
+| Temperature, top_p | Old weights | New weights |
+|---|---|---|
+| 1.0, 0.95 | 3 in 2,244 Russian words | 2 in 2,458 |
+| 0.7, 0.80 | 3 in 3,580 | 0 in 2,517 |
+| 0.4, 0.80 | 1 in 3,084 | 0 in 2,147 |
+
+The counts are small: they point the same way as the perplexity but prove little by themselves. The old weights had up to eight draws a task at 0.7 and 0.4. Mixed words are known of Qwen4 in other engines too ([issue 15](https://github.com/QwenLM/Qwen4/issues/15)), so they will not vanish wholly. A word that is broken once is copied in later turns of the same talk: start a new one.
+
+A file or a question may name the model's control marks, `<|im_end|>` for one. They reach the model as plain letters and do not end the turn (`tests/marks_test.py`).
+
 ## Foreign words
 
 Qwen4 drops Chinese and Korean words into Russian sentences: «Хочешь, я挖ну глубже». This is the model, not the engine: others count it with full 16-bit weights in vLLM and SGLang too ([discussion 45](https://huggingface.co/Qwen/Qwen4-35B-A3B/discussions/45)). At the places where they slipped into real answers the core and MLX give them the same odds (`tests/cjk_test.py`, the last 3,000 tokens of the talk). In the whole talk of 14,500 tokens they stood first, second and sixth among the candidates, from the state kept over many turns as from a fresh reading (`studies/cjk_talk.py`).
@@ -184,7 +232,8 @@ The chat and the server hold these words back: a token with such letters gets 4 
 - Reading is bound by the GPU. Pieces under about 1,000 tokens are bound by the SSD as well: any text over 100 tokens brings nearly the whole model past, 2 to 3 seconds.
 - Through the server with 8 GB six different questions in a row came at 40 to 54 tokens a second: every new topic brings its own experts.
 - One question at a time; others wait. Text only, no pictures. One model: the shaders know its sizes.
-- llama.cpp uses another 4-bit packing (UD-IQ4_XS) of the same model.
+- llama.cpp uses another 4-bit packing (UD-IQ4_XS) of the same model, by the perplexity still a little better than ours.
+- Others report that from about 100,000 tokens on the model tends to repeat tool calls, in every engine. For agent work a new talk is better than a very long one.
 - A talk of 128,000 tokens takes 1.7 GB for what attention remembers. The model itself allows a million; more than 128,000 was not tried.
 - Outside the GPU's memory the server holds 0.28 GB: Python, MLX and the tokenizer. That is about all there is to win by reading without MLX.
 

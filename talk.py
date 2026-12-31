@@ -7,7 +7,7 @@ from mlx_vlm.models.cache import ArraysCache
 from transformers import AutoTokenizer
 import carry
 
-STATES = os.path.expanduser(os.environ.get("STATES", "~/.cache/carry-on/states-half"))
+STATES = os.path.expanduser(os.environ.get("STATES", "~/.cache/carry-on/states-" + carry.HOME.rsplit("-", 1)[-1]))
 
 class Saved:
     """The model's state after a text, so that the text need not be read again. What attention keeps only grows as a talk goes on: a shorter text leans on the longer one's
@@ -35,6 +35,7 @@ def copied(state):   # other objects over the same memory: what is recurrent MLX
     return out
 
 class Talk:
+    CALM = dict(temperature=.7, top_p=.8, top_k=20)   # what the makers of Qwen4 advise for an answer without thoughts; generation_config.json holds only their values for thinking
     ROOM, DISK, LONG, LITTLE = 4e8, 6e9, 1500, 4096   # bytes for states in memory, beside the newest, and on the disk; shorter texts are not worth a file; so many tokens are soon read again
     def __init__(self, gb=4.0, save=True, pace=0, quick=False, foreign=False, home=carry.HOME):
         self.e = e = carry.Engine(home, gb, polite=True); e.home = e.QUICK if quick else e.home; self.pace = pace; self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
@@ -112,21 +113,26 @@ class Talk:
         return [(p, q) for p, q in zip(good, good[1:] + [cut]) if q > p]
     # ---- an answer
     def prompt(self, messages, tools=None, effort="high"):
-        ms = []
+        """The tokens of a talk. A control mark that a file or a question only names (<|im_end|>, <think>) stays plain letters: it goes round the template as a number between two characters that no text has."""
+        ms, marks = [], sorted((str(x) for x in self.tok.added_tokens_decoder.values()), key=len, reverse=True); named = re.compile("|".join(map(re.escape, marks)))
+        def letters(x, own=()): return named.sub(lambda m: m[0] if m[0] in own else f"\ufdd0{marks.index(m[0])}\ufdd1", x) if isinstance(x, str) else x
+        def given(a): a = json.loads(a or "{}") if isinstance(a, str) else a or {}; return {k: letters(v) for k, v in a.items()} if isinstance(a, dict) else a
         for m in messages:
             m = {k: v for k, v in m.items() if v is not None}
             if isinstance(m.get("content"), list): m["content"] = "".join(p.get("text", "") for p in m["content"] if p.get("type") in ("text", "input_text"))
             m.setdefault("content", "")
-            if m.get("tool_calls"): m["tool_calls"] = [{**c, "function": {**c["function"], "arguments": json.loads(a or "{}") if isinstance(a := c["function"].get("arguments"), str) else a or {}}} for c in m["tool_calls"]]
+            m["content"] = letters(m["content"], ("<think>", "</think>") if m.get("role") == "assistant" else ())   # some programs send thoughts back inside the answer
+            if m.get("tool_calls"): m["tool_calls"] = [{**c, "function": {**c["function"], "arguments": given(c["function"].get("arguments"))}} for c in m["tool_calls"]]
             ms.append(m)
-        return self.tok.encode(self.tok.apply_chat_template(ms, tools=tools or None, tokenize=False, add_generation_prompt=True, reasoning_effort=effort), add_special_tokens=False)
+        parts = re.split("\ufdd0(\\d+)\ufdd1", self.tok.apply_chat_template(ms, tools=tools or None, tokenize=False, add_generation_prompt=True, reasoning_effort=effort)); own = [self.tok.encode(x, add_special_tokens=False) for x in parts[::2]]
+        return own[0] + [i for n, x in zip(parts[1::2], own[1:]) for i in self.tok.encode(marks[int(n)], add_special_tokens=False, split_special_tokens=True) + x]
     def answer(self, ids, limit=4096, tools=None, tick=None, block=8, seed=None, shy=None, **how):
-        """Yields (kind, text): "think", "text", "tool" (a dict), last "end" with the figures. how: temperature, top_p, top_k, min_p; the model's own values by default."""
-        e = self.e; t0 = time.time(); cut = max(len(ids) - 8, len(ids) - 1 - ids[::-1].index(self.start) if self.start in ids else 0) if len(ids) > 8 else 1; cut = max(1, min(cut, len(ids) - 1)); had, state = self.recall(ids[:cut + 1]); e.fit(True, len(ids))
+        """Yields (kind, text): "think", "text", "tool" (a dict), last "end" with the figures. how: temperature, top_p, top_k, min_p; by default thoughts are drawn with the model's own values and the answer after them more calmly."""
+        calm = {**(self.how if "temperature" in how else self.CALM), **how}; how = {**self.how, **how} if ids[-1] == self.think else dict(calm); e = self.e; t0 = time.time(); cut = max(len(ids) - 8, len(ids) - 1 - ids[::-1].index(self.start) if self.start in ids else 0) if len(ids) > 8 else 1; cut = max(1, min(cut, len(ids) - 1)); had, state = self.recall(ids[:cut + 1]); e.fit(True, len(ids))
         for a, b in self.parts(ids, len(had), cut):   # what other questions may share is read and saved on its own
             e.read(ids[a:b], state, (lambda i, h: tick((a + (b - a) * (i + 1) / carry.LAYERS) / cut)) if tick else None); self.remember(ids[:b], state, disk=b - a >= self.LONG)
         t1 = time.time(); out = []; kind = "think" if ids[-1] == self.think else "text"; say = Speaker(self.tok); reason = "length"; call = []; first = None
-        for b in e.write(ids[cut:], state, cut, limit, self.stop, ids[:cut], block, self.pace, seed, shy, **{**self.how, **how}):
+        for b in e.write(ids[cut:], state, cut, limit, self.stop, ids[:cut], block, self.pace, seed, shy, (self.unthink, calm), **how):
             first = first or time.time(); out.append(b)
             if b in self.stop: reason = "stop"; break
             if kind == "tool":

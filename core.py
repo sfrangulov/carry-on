@@ -12,8 +12,8 @@ def build():
 
 def ptr(a): return C.c_void_p(a.ctypes.data)
 def plain(w, s, b):
-    """4-bit rows to float16: a few rows are quicker by hand than through the GPU."""
-    q = np.ascontiguousarray(w).view(np.uint8); x = np.empty((*q.shape, 2), np.float32); x[..., 0] = q & 15; x[..., 1] = q >> 4; x = x.reshape(len(q), -1, 64); return (x * s[..., None].astype(np.float32) + b[..., None].astype(np.float32)).astype(np.float16).reshape(len(q), -1).view(np.uint16)
+    """Rows of 4 or 8 bits to float16: a few rows are quicker by hand than through the GPU."""
+    q = np.ascontiguousarray(w).view(np.uint8); x = q.astype(np.float32) if q.shape[-1] == 64 * s.shape[-1] else np.stack([q & 15, q >> 4], -1).astype(np.float32); x = x.reshape(len(q), -1, 64); return (x * s[..., None].astype(np.float32) + b[..., None].astype(np.float32)).astype(np.float16).reshape(len(q), -1).view(np.uint16)
 def half(a): return np.array(a.astype(mx.float16).view(mx.uint16))
 
 class Core:
@@ -23,7 +23,7 @@ class Core:
         block = np.array(engine.dense, copy=False); off = (C.c_size_t * len(engine.offsets))(*engine.offsets); self.l.core_memory(self.c, "\n".join(engine.names).encode(), ptr(block), C.c_size_t(block.nbytes), off)
         self.stat = np.zeros(11, np.float64); self.V = engine.cfg.vocab_size; self.pool(pool, 6)
         p = self.table = engine.layers[1].ple.ple_embedding; t = p.ngram_embedding; self.keys = [np.array(x, np.int64) for x in (p.layer_multipliers, p.ngram_heads_vocab_sizes, p.ngram_heads_offsets)]; assert t._interleaved.shape[1] == 72
-        self.l.core_tables(self.c, ptr(t._interleaved), *(ptr(m) for m in engine.embed._m), *(ptr(k) for k in self.keys), C.c_int64(p.eos_token_id))
+        self.l.core_tables(self.c, ptr(t._interleaved), *(ptr(m) for m in engine.embed._m), *(ptr(k) for k in self.keys), C.c_int64(p.eos_token_id), int(engine.embed._m[0].shape[1] == 16 * engine.embed._m[1].shape[1])); self.l.core_eight(self.c, "\n".join([*engine.eight, *(["mtp.words"] if "lm_head" in engine.eight else [])]).encode())
         self.head = getattr(engine, "head", None)
         if self.head: names, offs, b = self.head[1], self.head[2], np.array(self.head[0], copy=False); self.l.core_memory(self.c, "\n".join(names).encode(), ptr(b), C.c_size_t(b.nbytes), (C.c_size_t * len(offs))(*offs)); self.few_words()
         self.l.core_ready(self.c); self.check(); self.home(engine.home)

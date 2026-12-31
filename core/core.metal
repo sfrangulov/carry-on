@@ -32,6 +32,7 @@ kernel void hold(volatile coherent(system) device uint* flag [[buffer(0)]], cons
   lost[0] = 1;   // never hang the screen: give up, the processor sees it
 }
 
+constant bool EIGHT [[function_constant(3)]];   // weights of 8 bits, not 4
 // ---- hyper-connection: h += branch * gate, then the norm of h
 constant bool ADD [[function_constant(0)]];
 kernel void hc_in(device const bf* h [[buffer(0)]], device const bf* branch [[buffer(1), function_constant(ADD)]], device const bf* inj [[buffer(2), function_constant(ADD)]],
@@ -49,14 +50,14 @@ kernel void hc_in(device const bf* h [[buffer(0)]], device const bf* branch [[bu
 // four streams -> one: x[k] = mean over s of sigmoid(up[s,k] . d) * normed[s,k]; the product that makes d has put it through silu(d / 4) already
 kernel void hc_mix(device const uint* w [[buffer(0)]], device const bf* sc [[buffer(1)]], device const bf* bi [[buffer(2)]], device const bf* d [[buffer(3)]], device const bf* normed [[buffer(4)]],
                    device bf* x [[buffer(5)]], uint g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
-  uint k = g * 4 + sg; float4 a[4], b[4], y[4]; float sum[4];
+  uint k = g * 4 + sg; float4 a[4], b[4], y[4]; float sum[4]; const uint per = EIGHT ? 2 : 1;
   TOKENS { device const bf4* v = (device const bf4*)(d + t * 256 + l * 8); a[t] = float4(v[0]); b[t] = float4(v[1]); sum[t] = dot(a[t] + b[t], float4(1)); }
-#define STREAM(s, c) { uint row = s * 2048 + k, q = w[row * 32 + l]; float4 A = lo4(q), B = hi4(q); float S = sc[row * 4 + l / 8], Z = bi[row * 4 + l / 8]; TOKENS y[t].c = S * (dot(A, a[t]) + dot(B, b[t])) + Z * sum[t]; }
+#define STREAM(s, c) { uint row = s * 2048 + k, q = w[(row * 32 + l) * per]; float4 A, B; if (EIGHT) { A = float4(as_type<uchar4>(q)); B = float4(as_type<uchar4>(w[(row * 32 + l) * per + 1])); } else { A = lo4(q); B = hi4(q); } float S = sc[row * 4 + l / 8], Z = bi[row * 4 + l / 8]; TOKENS y[t].c = S * (dot(A, a[t]) + dot(B, b[t])) + Z * sum[t]; }
   STREAM(0, x) STREAM(1, y) STREAM(2, z) STREAM(3, w)
   TOKENS { float4 z = simd_sum(y[t]); if (l == 0) { device const bf* n = normed + t * 8192 + k; float4 m = float4(n[0], n[2048], n[4096], n[6144]); x[t * 2048 + k] = bf(dot(m, 1.0f / (1.0f + exp(-z))) * 0.25f); } }
 }
-// products with very few rows (the injection gates: 4 rows of 8192, 4 bits; the gate of the shared expert: 1 row of 2048, 8 bits)
-constant uint RK [[function_constant(2)]]; constant bool EIGHT [[function_constant(3)]];
+// products with very few rows (the injection gates: 4 rows of 8192; the gate of the shared expert: 1 row of 2048)
+constant uint RK [[function_constant(2)]];
 kernel void few_rows(device const uint* w [[buffer(0)]], device const bf* sc [[buffer(1)]], device const bf* bi [[buffer(2)]], device const bf* x [[buffer(3)]], device bf* y [[buffer(4)]],
                      constant uint& N [[buffer(5)]], uint2 g [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint sgs [[simdgroups_per_threadgroup]], uint l [[thread_index_in_simdgroup]]) {
   uint row = g.x, words = EIGHT ? RK / 4 : RK / 8, per = EIGHT ? 4 : 8; float acc = 0; threadgroup float part[8]; x += g.y * RK;

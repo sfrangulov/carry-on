@@ -18,7 +18,7 @@ from mlx_vlm.models.switch_layers import QuantizedSwitchLinear, SwitchGLU
 from look import best, look
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HOME = os.path.expanduser("~/.cache/carry-on/qwen4-35b-a3b-4bit-half")   # scales and biases in float16: an M2 has no bfloat16 in hardware
+HOME = os.path.expanduser(os.environ.get("PACK", "~/.cache/carry-on/qwen4-35b-a3b-4bit-fine"))   # scales and biases in float16: an M2 has no bfloat16 in hardware
 EXPERTS, LAYERS, STEP, BLOCK, SMALL, TAIL = 256, 40, 512, 8, 100, 256; WIDE = 2048; AHEAD = 1; DENSE = 2048
 # one expert on the disk: three matrices, each with its scales and biases, one after another, whole pages
 PARTS = [(p, k) for p in ("gate_proj", "up_proj", "down_proj") for k in ("weight", "scales", "biases")]
@@ -71,6 +71,15 @@ def pack_head(source, out=HOME, few=64):
         elif x.ndim == 2: add(k, x, 8 if k.endswith("gate") else 4)
         else: o[k + ".weight"] = x.astype(mx.float16)
     m = np.full(EXPERTS, 0xffffffff, np.uint32); m[keep] = np.arange(len(keep)); o["mtp.map"] = mx.array(m); mx.save_safetensors(f"{out}/head.safetensors", o)
+
+def pack_fine(old, finer, out=HOME):
+    """The pack again with 8 bits where they pay: hyper-connections, token embeddings, keys and values of the n-gram table (studies/finer_test.py: 0.2 GB more, most of the gain of 8 bits for all common layers). finer: Unsloth's MLX build. All else is the old pack, by hard links."""
+    os.makedirs(f"{out}/experts"); shutil.copytree(f"{old}/model", f"{out}/model"); [shutil.copyfile(f"{old}/{f}", f"{out}/{f}") for f in ("index.json", "table.json")]
+    for f in ("table.rows", "head.safetensors", *(f"experts/{i:02d}.bin" for i in range(LAYERS))): os.link(f"{old}/{f}", f"{out}/{f}")
+    where = json.load(open(f"{finer}/model.safetensors.index.json"))["weight_map"]; get = lambda k: (lambda x: x if x.dtype == mx.uint32 else x.astype(mx.float16))(mx.load(f"{finer}/{where[k]}")[k]); o = mx.load(f"{old}/dense.safetensors")
+    for k in [k for k in o if k.endswith(".scales") and ("hyper_connection" in k or ".ple." in k)]:
+        for n in ("weight", "scales", "biases"): q = k[:-6] + n; o[q] = get("language_model." + q)
+    mx.save_safetensors(f"{out}/dense.safetensors", o); mx.save_safetensors(f"{out}/embed.safetensors", {n: get(f"language_model.model.embed_tokens.{n}") for n in ("weight", "scales", "biases")})
 
 class Table(ple_storage.QuantizedMMapNGramEmbedding):
     """The n-gram table (11.5 GB) stays on the SSD; the rows of a whole text are fetched at once by many threads."""
@@ -140,8 +149,11 @@ class Rows(nn.Module):
         self._m = [np.memmap(path, {"U32": np.uint32, "F16": np.float16}[head[k]["dtype"]], "r", 8 + n + head[k]["data_offsets"][0], tuple(head[k]["shape"])) for k in ("weight", "scales", "biases")]
     def __call__(self, ids):
         i = np.array(ids); w, s, b = (np.asarray(m[i]) for m in self._m)
-        return mx.dequantize(mx.array(w), mx.array(s), mx.array(b), group_size=64, bits=4)
+        return mx.dequantize(mx.array(w), mx.array(s), mx.array(b), group_size=64, bits=w.shape[-1] // s.shape[-1] // 2)
 
+def finer(shapes):
+    """The matrices of a file that are kept in 8 bits; the others have 4."""
+    return {k[:-7] for k, d in shapes.items() if k.endswith(".scales") and shapes[k[:-6] + "weight"][-1] == 16 * d[-1]}
 def one_block(path):
     """All dense weights in one piece of memory: MLX sees arrays, the Metal core sees the same bytes by their offsets."""
     with open(path, "rb") as f:
@@ -317,9 +329,9 @@ class Engine:
         for i, l in enumerate(lm.model.layers): l.mlp.switch_mlp = Switch(self.pool, i)
         for l in lm.model.layers: l.attn_hyper_connection.hc_norm.__class__ = l.mlp_hyper_connection.hc_norm.__class__ = Norm
         lm.model.embed_tokens = self.embed = Rows(f"{home}/embed.safetensors"); lm.set_dtype(mx.float16)
-        nn.quantize(lm, group_size=64, bits=4, class_predicate=lambda p, x: isinstance(x, nn.Linear) and ({"group_size": 64, "bits": 8} if p.endswith(("mlp.gate", "shared_expert_gate")) else True))
-        self.dense, self.names, self.offsets, w = one_block(f"{home}/dense.safetensors"); lm.load_weights(w); lm.eval(); mx.eval(lm.parameters()); self.layers, self.mixer = lm.model.layers, lm.model.hyper_connection_mixer
-        self.V = Maths(); self.core = self.tail = None; self.head = one_block(f"{home}/head.safetensors")[:3] if os.path.exists(f"{home}/head.safetensors") else None; mx.clear_cache()
+        self.dense, self.names, self.offsets, w = one_block(f"{home}/dense.safetensors"); self.eight = finer({k: x.shape for k, x in w})
+        nn.quantize(lm, group_size=64, bits=4, class_predicate=lambda p, x: isinstance(x, nn.Linear) and ({"group_size": 64, "bits": 8} if p in self.eight else True)); lm.load_weights(w); lm.eval(); mx.eval(lm.parameters()); self.layers, self.mixer = lm.model.layers, lm.model.hyper_connection_mixer
+        self.V = Maths(); self.core = self.tail = None; self.head = one_block(f"{home}/head.safetensors") if os.path.exists(f"{home}/head.safetensors") else None; self.eight |= finer({k: x.shape for k, x in self.head[3]}) if self.head else set(); mx.clear_cache()
     def resize(self, gb):
         """Another size of the pool, also in the middle of an answer: with every expert waited for, the text does not depend on it."""
         if self.core: self.core.rest()
@@ -377,22 +389,23 @@ class Engine:
             x, h, w, idx, s, shared = V.front(l, h, a, c); h = V.back(pool.all, x, h, w, mx.array(pool.need(i, np.array(idx))), s, shared)
         return V._hyper_connection(self.mixer, h)
     def logits(self, hidden): return self.V._linear(self.lm.lm_head, hidden)[0].astype(mx.float32)
-    def write(self, ids, state, length, limit=512, stop=(), past=(), block=8, pace=0, seed=None, shy=None, **how):
+    def write(self, ids, state, length, limit=512, stop=(), past=(), block=8, pace=0, seed=None, shy=None, turn=None, **how):
         """Yields tokens. ids: the last 1 to 8 tokens of the text, not read yet; state: what read() made of the `length` tokens before them, past: those tokens.
         At the end the state holds self.length tokens: everything but the last token yielded.
         block: at most so many tokens a pass, 1: no proposals; pace: not more tokens a second than this, for a cool Mac; how: temperature, top_p, top_k, min_p.
-        shy: for each token what is added to its logit, unless the token before it is one of those with a value too (talk.py: foreign letters in the middle of a sentence)."""
+        shy: for each token what is added to its logit, unless the token before it is one of those with a value too (talk.py: foreign letters in the middle of a sentence).
+        turn: (token, how): once this token is written, the next ones are chosen that other way."""
         core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); core.l.core_ahead(core.c, self.ahead if self.ahead is not None else 0 if 0 < pace <= 20 else 1); dice = Dice(seed); place = length + len(ids); see = lambda z, last, words=slice(None): real(z) if shy is None or shy[last] else real(z) + shy[words]; draw = (lambda z, last, at, words: pick(see(z, last, words), dice, at, words=words, **how)) if how.get("temperature") else None; past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
         head = core.head and block > 1
         if head: t, h = self.tail if self.tail and self.tail[0] == past[-len(self.tail[0]):] else ([], np.zeros((1, 8192), np.uint16)); core.past_of_head(h, [*t[1:], ids[0]] if t else [])
         try:
-            z = core.step(ids, 0); keep = len(ids); b = pick(see(z[-1], ids[-1]), dice, place, **how); place += 1; echo.add([b]); new = [*ids[1:], b]; done = 1; t = time.monotonic(); yield b
+            z = core.step(ids, 0); keep = len(ids); b = pick(see(z[-1], ids[-1]), dice, place, **how); how.update(turn[1] if turn and b == turn[0] else {}); place += 1; echo.add([b]); new = [*ids[1:], b]; done = 1; t = time.monotonic(); yield b
             while b not in stop and done < limit:
                 most = min(block, limit - done) - 1; prop = echo.say(most)
                 if head: mine, p = core.guess(new, 0 if len(prop) > self.trust else min(most, self.dare), self.sure, draw, place); prop = prop if len(prop) > self.trust or prop and prop[:len(mine)] == mine else mine
                 z = core.step([b, *prop], keep); new = []
                 for j in range(len(prop) + 1):
-                    b = pick(see(z[j], b), dice, place, **how); place += 1; new.append(b)
+                    b = pick(see(z[j], b), dice, place, **how); how.update(turn[1] if turn and b == turn[0] else {}); place += 1; new.append(b)
                     if b in stop or j == len(prop) or b != prop[j]: break
                 keep = len(new); self.passes += 1; self.took.append((len(prop) + 1, keep)); done += keep; echo.add(new, len(prop))
                 if pace: t = max(t + keep / pace, time.monotonic() - .5); time.sleep(max(0, t - time.monotonic()))
@@ -443,4 +456,4 @@ def core_of(engine):
     return Core(engine)
 
 if __name__ == "__main__":
-    t = time.time(); {"pack": pack, "head": pack_head}[sys.argv[1]](*sys.argv[2:]); print(f"packed in {time.time() - t:.0f} s")
+    t = time.time(); {"pack": pack, "head": pack_head, "fine": pack_fine}[sys.argv[1]](*sys.argv[2:]); print(f"packed in {time.time() - t:.0f} s")

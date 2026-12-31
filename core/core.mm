@@ -9,6 +9,8 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
+#include <sstream>
 #include <vector>
 #include <cmath>
 #include <sys/mman.h>
@@ -30,7 +32,7 @@ struct Layer {
 static double now_ms() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
 
 struct Core {
-  id<MTLDevice> dev; id<MTLCommandQueue> queue; id<MTLLibrary> own, mlx; std::unordered_map<str, id<MTLComputePipelineState>> pipes; std::unordered_map<str, Arg> weights; str error;
+  id<MTLDevice> dev; id<MTLCommandQueue> queue; id<MTLLibrary> own, mlx; std::unordered_map<str, id<MTLComputePipelineState>> pipes; std::unordered_map<str, Arg> weights; std::unordered_set<str> eight; str error;
   Layer layer[LAYERS]; Mat head; Hc mixer; Arg pool[9]; size_t cap = 0; uint32_t L = 0, kept = 0, ring = 3, pring = 9; int par = 0; uint64_t serial = 0;
   Arg said, one, h, n, d, inj, x, branch, rl, a, a1, sgv, z, bigq, IQ, score, list, atto, hidden, logits, key, val, ngram, gv, phist, tokens, attz;
   struct Way { Arg h, x, inj, rl, a1, sgv, a, said; } real, draft;   // what a layer's result still needs, and its double for the run ahead
@@ -83,10 +85,10 @@ struct Core {
     use(p_hc[add]); bind({from}); if (add) { bind({branch, inj}, 1); bind({to}, 5); } bind({norm, n}, 3); go(4, T, 1, 256);
   }
   id<MTLComputePipelineState> P(const char* fn) { return pipe(fn, own, fn); }
-  id<MTLComputePipelineState> p_hc[2], p_mul[2][2][5], p_few4, p_few8, p_mix[5], p_one[5], p_in[5], p_out[5], p_sum, p_pub, p_hold, p_prep, p_scan, p_rout, p_aprep, p_ablk, p_pick, p_att, p_pg, p_pa;
-  void few(const Mat& m, Arg x, Arg y, int T) { use(m.bits == 8 ? p_few8 : p_few4); bind({m.w, m.s, m.b, x, y}); val32(m.N, 5); go(m.N, T, 1, 256); }
+  id<MTLComputePipelineState> p_hc[2], p_mul[2][2][5], p_few[2][2], p_mix[2][5], p_one[5], p_in[5], p_out[5], p_sum, p_pub, p_hold, p_prep, p_scan, p_rout, p_aprep, p_ablk, p_pick, p_att, p_pg, p_pa;
+  void few(const Mat& m, Arg x, Arg y, int T) { use(p_few[m.bits == 8][m.K == H]); bind({m.w, m.s, m.b, x, y}); val32(m.N, 5); go(m.N, T, 1, 256); }
   template <class F> void fours(int T, F f) { for (int t = 0; t < T; t += 4) f(t, std::min(4, T - t)); }   // up to four tokens read the weights together
-  void mix(const Hc& c, Arg dn, Arg normed, Arg out, const Pass& P) { bind({c.up.w, c.up.s, c.up.b}); fours(P.T, [&](int t, int n) { use(p_mix[n]); bind({dn.at(size_t(t) * 512), normed.at(size_t(t) * H * 2), out.at(size_t(t) * D * 2)}, 3); go(512, 1, 1, 128); }); }
+  void mix(const Hc& c, Arg dn, Arg normed, Arg out, const Pass& P) { bind({c.up.w, c.up.s, c.up.b}); fours(P.T, [&](int t, int n) { use(p_mix[c.up.bits == 8][n]); bind({dn.at(size_t(t) * 512), normed.at(size_t(t) * H * 2), out.at(size_t(t) * D * 2)}, 3); go(512, 1, 1, 128); }); }
   void publish(Arg from, Arg to, Arg flag, uint32_t v, uint32_t n) { use(p_pub); bind({from, to, flag}); val32(v, 3); val32(n, 4); go(1, 1, 1, 256); }
 
   // attention or recurrent part and router of a layer; before it: hc_in has left the layer's normed state in n
@@ -171,11 +173,11 @@ mul(l.sdown, w.a1, one, T); bind({pool[6], pool[7], pool[8], w.a, todo, w.said})
   }
 
   // ---- the tables on the SSD: a row of embeddings for a token, 16 short rows of the n-gram table for a token and the two before it
-  struct Tables { const uint8_t* rows = nullptr; const uint8_t* ew = nullptr; const __fp16 *es = nullptr, *eb = nullptr; int64_t mult[3], size[16], at[16], eos; } tab; int64_t before[2] = {0, 0}; std::vector<int64_t> last_ids;
+  struct Tables { const uint8_t* rows = nullptr; const uint8_t* ew = nullptr; const __fp16 *es = nullptr, *eb = nullptr; int64_t mult[3], size[16], at[16], eos; int fine = 0; } tab; int64_t before[2] = {0, 0}; std::vector<int64_t> last_ids;
   std::deque<std::pair<int, int64_t>> lines; std::mutex lmu; std::condition_variable lcv; std::atomic<int> left{0}; uint32_t table_tag = 0;
   void embed(const int* ids, int n, __fp16* out) {
     #pragma clang fp contract(off)
-    for (int t = 0; t < n; t++) { const uint8_t* w = tab.ew + size_t(ids[t]) * D / 2; const __fp16 *s = tab.es + size_t(ids[t]) * D / 64, *b = tab.eb + size_t(ids[t]) * D / 64; for (int g = 0; g < D / 64; g++) { float S = s[g], B = b[g]; for (int i = 0; i < 32; i++) { uint8_t q = w[g * 32 + i]; float lo = float(q & 15) * S, hi = float(q >> 4) * S; out[t * D + g * 64 + 2 * i] = __fp16(lo + B); out[t * D + g * 64 + 2 * i + 1] = __fp16(hi + B); } } }
+    for (int t = 0; t < n; t++) { const uint8_t* w = tab.ew + size_t(ids[t]) * D / (tab.fine ? 1 : 2); const __fp16 *s = tab.es + size_t(ids[t]) * D / 64, *b = tab.eb + size_t(ids[t]) * D / 64; for (int g = 0; g < D / 64; g++) { float S = s[g], B = b[g]; if (tab.fine) { for (int i = 0; i < 64; i++) out[t * D + g * 64 + i] = __fp16(float(w[g * 64 + i]) * S + B); continue; } for (int i = 0; i < 32; i++) { uint8_t q = w[g * 32 + i]; float lo = float(q & 15) * S, hi = float(q >> 4) * S; out[t * D + g * 64 + 2 * i] = __fp16(lo + B); out[t * D + g * 64 + 2 * i + 1] = __fp16(hi + B); } } }
   }
   void reader() {
     #pragma clang fp contract(off)
@@ -329,17 +331,17 @@ void core_pool(Core* c, int slots, void** mem, const size_t* bytes, int32_t* whe
 }
 // Give the pool's memory back, between two passes; core_pool() puts in another one, with 0 threads
 void core_rest(Core* c) { @autoreleasepool { for (bool busy = true; busy;) { busy = false; for (int s = 0; s < c->nslots; s++) busy |= c->pending[s].load() != 0; if (busy) usleep(200); } c->ready.cb = nil; for (auto& a : c->pool) { c->leave(a); a = {}; } [c->home commit]; } }
-void core_tables(Core* c, const void* rows, const void* ew, const void* es, const void* eb, const int64_t* mult, const int64_t* size, const int64_t* at, int64_t eos) {
-  auto& t = c->tab; t.rows = (const uint8_t*)rows; t.ew = (const uint8_t*)ew; t.es = (const __fp16*)es; t.eb = (const __fp16*)eb; memcpy(t.mult, mult, 24); memcpy(t.size, size, 128); memcpy(t.at, at, 128); t.eos = eos; for (int i = 0; i < 16; i++) c->threads.emplace_back([c] { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0); c->reader(); });
+void core_tables(Core* c, const void* rows, const void* ew, const void* es, const void* eb, const int64_t* mult, const int64_t* size, const int64_t* at, int64_t eos, int fine) {
+  auto& t = c->tab; t.fine = fine; t.rows = (const uint8_t*)rows; t.ew = (const uint8_t*)ew; t.es = (const __fp16*)es; t.eb = (const __fp16*)eb; memcpy(t.mult, mult, 24); memcpy(t.size, size, 128); memcpy(t.at, at, 128); t.eos = eos; for (int i = 0; i < 16; i++) c->threads.emplace_back([c] { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0); c->reader(); });
 }
 int core_ready(Core* c) {
   @autoreleasepool {
     auto arg = [&](const str& k) { auto i = c->weights.find(k); if (i == c->weights.end()) { c->error += "no weight " + k + "\n"; return Arg{}; } return i->second; };
-    auto mat = [&](const str& k, int K, int N, int bits = 4) { return Mat{arg(k + ".weight"), arg(k + ".scales"), arg(k + ".biases"), K, N, bits}; };
+    auto mat = [&](const str& k, int K, int N) { return Mat{arg(k + ".weight"), arg(k + ".scales"), arg(k + ".biases"), K, N, c->eight.count(k) ? 8 : 4}; };
     auto hc = [&](const str& k, bool inj) { return Hc{arg(k + ".hc_norm.weight"), mat(k + ".input_mix_weight_down", H, 256), mat(k + ".input_mix_weight_up", 256, H), inj ? mat(k + ".block_inject_weight", H, 4) : Mat{}}; };
     for (int i = 0; i < LAYERS; i++) {
       Layer& l = c->layer[i]; str p = "model.layers." + std::to_string(i) + "."; l.lin = i % 4 != 3; l.a = hc(p + "attn_hyper_connection", true); l.m = hc(p + "mlp_hyper_connection", true);
-      l.gate = mat(p + "mlp.gate", D, EXPERTS, 8); l.sgate = mat(p + "mlp.shared_expert_gate", D, 1, 8); l.sg = mat(p + "mlp.shared_expert.gate_proj", D, 512); l.sup = mat(p + "mlp.shared_expert.up_proj", D, 512); l.sdown = mat(p + "mlp.shared_expert.down_proj", 512, D);
+      l.gate = mat(p + "mlp.gate", D, EXPERTS); l.sgate = mat(p + "mlp.shared_expert_gate", D, 1); l.sg = mat(p + "mlp.shared_expert.gate_proj", D, 512); l.sup = mat(p + "mlp.shared_expert.up_proj", D, 512); l.sdown = mat(p + "mlp.shared_expert.down_proj", 512, D);
       if (l.lin) {
         str r = p + "linear_attn."; l.qkv = mat(r + "in_proj_qkv", D, H); l.z = mat(r + "in_proj_z", D, 4096); l.beta = mat(r + "in_proj_b", D, 32); l.alpha = mat(r + "in_proj_a", D, 32); l.out = mat(r + "out_proj", 4096, D); l.A = arg(r + "A_log"); l.dt = arg(r + "dt_bias"); l.conv = arg(r + "conv1d.weight"); l.rnorm = arg(r + "norm.weight");
         l.S = c->make(32 * 128 * 128 * 4); l.hist = c->make(size_t(RING) * H * 2); for (int k = 0; k < 2; k++) { l.y2[k] = c->make(TM * H * 2); l.a2[k] = c->make(TM * 64); l.b2[k] = c->make(TM * 64); }
@@ -348,7 +350,7 @@ int core_ready(Core* c) {
     c->mixer = hc("model.hyper_connection_mixer", false); c->head = mat("lm_head", D, 248320); str p = "model.layers.1.ple."; c->pkey = mat(p + "key_proj", D, H); c->pval = mat(p + "value_proj", D, D); c->pconv = arg(p + "conv1d.weight"); c->pnk = arg(p + "norm_key.weight"); c->pnq = arg(p + "norm_query.weight"); c->pnc = arg(p + "norm_conv.weight");
     if (c->weights.count("mtp.map")) {
       auto& g = c->g; Layer& l = g.l; str p = "mtp.layers.0.", r = p + "self_attn."; g.on = true; l.lin = false; l.a = hc(p + "attn_hyper_connection", true); l.m = hc(p + "mlp_hyper_connection", true); g.mix = hc("mtp.hyper_connection_mixer", false); g.fe = mat("mtp.fc_embedding", D, D); g.fh = mat("mtp.fc_hidden", D, D); g.ne = arg("mtp.pre_fc_norm_embedding.weight"); g.nh = arg("mtp.pre_fc_norm_hidden.weight"); g.map = arg("mtp.map");
-      l.gate = mat(p + "mlp.gate", D, EXPERTS, 8); l.sgate = mat(p + "mlp.shared_expert_gate", D, 1, 8); l.sg = mat(p + "mlp.shared_expert.gate_proj", D, 512); l.sup = mat(p + "mlp.shared_expert.up_proj", D, 512); l.sdown = mat(p + "mlp.shared_expert.down_proj", 512, D);
+      l.gate = mat(p + "mlp.gate", D, EXPERTS); l.sgate = mat(p + "mlp.shared_expert_gate", D, 1); l.sg = mat(p + "mlp.shared_expert.gate_proj", D, 512); l.sup = mat(p + "mlp.shared_expert.up_proj", D, 512); l.sdown = mat(p + "mlp.shared_expert.down_proj", 512, D);
       l.q = mat(r + "q_proj", D, H); l.k = mat(r + "k_proj", D, 512); l.v = mat(r + "v_proj", D, 512); l.o = mat(r + "o_proj", 4096, D); l.ix = mat(r + "indexer.index_qk_proj", D, 640); l.qn = arg(r + "q_norm.weight"); l.kn = arg(r + "k_norm.weight"); l.iqn = arg(r + "indexer.q_layernorm.weight"); l.ikn = arg(r + "indexer.k_layernorm.weight");
       int k = 0; for (const char* q : {"gate_proj", "up_proj", "down_proj"}) for (const char* t : {".weight", ".scales", ".biases"}) g.pool[k++] = arg(str("mtp.pool.") + q + t);
       l.K = c->make(size_t(g.cap) * 1024); l.V = c->make(size_t(g.cap) * 1024); l.IK = c->make(size_t(g.cap) * 256); l.BK = c->make(size_t(g.cap) * 64); g.emb = c->make(TM * D * 2); g.four = c->make(TM * H * 2); g.hid = c->make(D * 2); g.logits = c->make(248320 * 2); g.words = mat("mtp.words", D, int(g.name.size())); g.slots = c->make(LIST); g.share = c->make(SHARES); g.w = {c->make(TM * H * 2), c->make(TM * D * 2), c->make(TM * 8), c->make(TM * EXPERTS * 2)};
@@ -356,10 +358,11 @@ int core_ready(Core* c) {
     c->passes = c->make(8 * 256); c->ftable = c->make(4); size_t R = TM * 2; c->raw = c->make(R * H); c->n = c->make(R * H); c->d = c->make(R * 256); c->h = c->make(R * H); c->inj = c->make(R * 4); c->x = c->make(R * D); c->branch = c->make(R * D); c->rl = c->make(R * EXPERTS); c->a = c->make(R * 64 * 512); c->said = c->make(TM * 64 * 2048 * 4); c->one = c->make(R * D); c->a1 = c->make(R * 512); c->sgv = c->make(R);
     c->z = c->make(R * 4096); c->bigq = c->make(R * H); c->attz = c->make(R * 4096); c->IQ = c->make(R * 512); c->list = c->make(TM * BUDGET * 4); c->atto = c->make(R * 4096); c->hidden = c->make(R * D); c->logits = c->make(R * 248320); c->key = c->make(R * H); c->val = c->make(R * D); c->ngram = c->make(R * D); c->gv = c->make(R * H); c->phist = c->make(size_t(RING) * H * 2);
     c->frouter = c->make(4); c->fready = c->make(4); c->fanswer = c->make(4); c->fpeek = c->make(4); c->opeek = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots2 = c->make(LAYERS * DEEP * LIST); c->share2 = c->make(LAYERS * DEEP * SHARES); c->args = c->make(LAYERS * DEEP * ARGS * 12); c->real = {c->h, c->x, c->inj, c->rl, c->a1, c->sgv, c->a, c->said}; c->draft = {c->make(R * H), c->make(R * D), c->make(R * 4), c->make(R * EXPERTS), c->make(R * 512), c->make(R), c->make(R * 64 * 512), c->make(TM * 64 * 2048 * 4)}; c->g.w.a1 = c->a1; c->g.w.sgv = c->sgv; c->g.w.a = c->a; c->g.w.said = c->said; c->lost = c->make(4); c->orouter = c->make(size_t(LAYERS) * TM * EXPERTS * 4); c->slots = c->make(LAYERS * LIST); c->rest = c->make(LAYERS * LIST); c->share = c->make(LAYERS * SHARES);
-    for (int a = 0; a < 2; a++) c->p_hc[a] = c->special("hc_in", a, false, 0, false, false); c->p_few4 = c->special("few_rows", false, false, H, false, false); c->p_few8 = c->special("few_rows", false, false, D, true, false); for (int n = 1; n < 5; n++) { c->p_one[n] = c->special("exp_in", false, false, 0, false, true, n); c->p_in[n] = c->special("exp_in", false, false, 0, false, false, n); c->p_mix[n] = c->special("hc_mix", false, false, 0, false, false, n); c->p_out[n] = c->special("exp_out", false, false, 0, false, false, n); } c->p_sum = c->P("exp_sum"); c->p_pub = c->P("publish"); c->p_hold = c->P("hold"); c->p_prep = c->P("rec_prep"); c->p_scan = c->P("rec_scan"); c->p_rout = c->P("rec_out"); c->p_aprep = c->P("att_prep"); c->p_ablk = c->P("att_blocks"); c->p_pick = c->P("att_pick"); c->p_att = c->P("att"); c->p_pg = c->P("ple_gate"); c->p_pa = c->P("ple_add");
+    for (int a = 0; a < 2; a++) c->p_hc[a] = c->special("hc_in", a, false, 0, false, false); for (int a = 0; a < 4; a++) c->p_few[a / 2][a % 2] = c->special("few_rows", false, false, a % 2 ? H : D, a / 2, false); for (int n = 1; n < 5; n++) { c->p_one[n] = c->special("exp_in", false, false, 0, false, true, n); c->p_in[n] = c->special("exp_in", false, false, 0, false, false, n); for (int a = 0; a < 2; a++) c->p_mix[a][n] = c->special("hc_mix", false, false, 0, a, false, n); c->p_out[n] = c->special("exp_out", false, false, 0, false, false, n); } c->p_sum = c->P("exp_sum"); c->p_pub = c->P("publish"); c->p_hold = c->P("hold"); c->p_prep = c->P("rec_prep"); c->p_scan = c->P("rec_scan"); c->p_rout = c->P("rec_out"); c->p_aprep = c->P("att_prep"); c->p_ablk = c->P("att_blocks"); c->p_pick = c->P("att_pick"); c->p_att = c->P("att"); c->p_pg = c->P("ple_gate"); c->p_pa = c->P("ple_add");
     for (auto p : {c->p_pick}) if (p && p.maxTotalThreadsPerThreadgroup < 1024) c->error += "att_pick: fewer than 1024 threads\n"; return c->error.empty() ? 0 : 1;
   }
 }
+void core_eight(Core* c, const char* names) { std::istringstream s(names); for (str k; std::getline(s, k);) c->eight.insert(k); }   // which matrices have 8 bits; before core_ready
 void core_words(Core* c, const uint32_t* name, int n) { c->g.name.assign(name, name + n); }   // before core_ready
 void core_ahead(Core* c, int deep) { c->deep = std::min<int>(deep, DEEP); c->ready.cb = nil; }
 void core_home(Core* c, const float* d, float invite) { memcpy(c->slack, d, sizeof c->slack); c->invite = invite; }
