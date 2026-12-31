@@ -100,6 +100,25 @@ A talk that grows by about 5,500 tokens a turn (`tests/long_test.py`); a turn is
 
 So for an agent that reads much and writes little 4 GB is as good as 8. An older version went on to 61,000 tokens the day before: 211 tokens a second and 8.9 GB. Longer talks were not tried. Only what is new in a turn is read.
 
+## As an agent in pi
+
+`pi-box` starts the [pi](https://pi.dev) coding agent with a model on this Mac, locked in a sandbox (Anthropic's `sandbox-runtime`). pi itself asks for no permissions. In the box it reads and writes only the folder it is started in and has no internet; other programs on this Mac answer it on `localhost`. Twenty attempts, 14 of them to get out, went as they should.
+
+    cd some/project && ~/projects/test/carry-on/pi-box        # Neutrino-2
+    cd some/project && ~/projects/test/carry-on/pi-box qwen   # Qwen4 in this engine, thoughts low
+
+Two small tasks with hidden tests (`tests/pi_test.py`, `versus/pi_models.sh`), 2026-12-31, mains power, five runs a model in a row:
+
+| | Neutrino-2, thoughts medium | Qwen4 here, `--gb 4`, thoughts low |
+|---|---|---|
+| Solved | 5 of 5 | 4 of 5 |
+| Time of a run | 71 to 107 s, mean 87 | 82 to 220 s, mean 153 |
+| Tokens written, mean | 2,007 | 3,081 |
+
+The run Qwen4 lost failed the three tests of what the function returns; what the script prints was right. Its files are gone, so the cause is not known for sure. Earlier runs on the first task alone, with a longer prompt and partly on battery: thoughts high solved it but took over 4 minutes, low solved 1 of 2 (the other was stopped at 4 minutes), off solved 1 of 2 and said "all tests passed" about the one it lost.
+
+Neutrino-2 is Inkling 2 Mini pressed by Fermion Research into 4.8 GB. The weights can be downloaded, the licence is their own (free for personal use; companies register or pay) and the program that runs it is partly closed, so its server has a sandbox of its own (`~/projects/test/neutrino-2/serve.sh`). Two tasks say little about other work: Russian texts and long documents were not compared here.
+
 ## How it works
 
 Writing:
