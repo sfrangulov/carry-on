@@ -7,7 +7,7 @@ from mlx_vlm.models.cache import ArraysCache
 from transformers import AutoTokenizer
 import carry
 
-STATES = os.path.expanduser("~/.cache/carry-on/states-half")
+STATES = os.path.expanduser(os.environ.get("STATES", "~/.cache/carry-on/states-half"))
 
 class Saved:
     """The model's state after a text, so that the text need not be read again. What attention keeps only grows as a talk goes on: a shorter text leans on the longer one's
@@ -99,7 +99,7 @@ class Talk:
         return self.tok.encode(self.tok.apply_chat_template(ms, tools=tools or None, tokenize=False, add_generation_prompt=True, reasoning_effort=effort), add_special_tokens=False)
     def answer(self, ids, limit=4096, tools=None, tick=None, block=8, seed=None, **how):
         """Yields (kind, text): "think", "text", "tool" (a dict), last "end" with the figures. how: temperature, top_p, top_k, min_p; the model's own values by default."""
-        e = self.e; t0 = time.time(); cut = max(len(ids) - 8, len(ids) - 1 - ids[::-1].index(self.start) if self.start in ids else 0) if len(ids) > 8 else 1; cut = max(1, min(cut, len(ids) - 1)); had, state = self.recall(ids[:cut + 1]); e.fit(True)
+        e = self.e; t0 = time.time(); cut = max(len(ids) - 8, len(ids) - 1 - ids[::-1].index(self.start) if self.start in ids else 0) if len(ids) > 8 else 1; cut = max(1, min(cut, len(ids) - 1)); had, state = self.recall(ids[:cut + 1]); e.fit(True, len(ids))
         for a, b in self.parts(ids, len(had), cut):   # what other questions may share is read and saved on its own
             e.read(ids[a:b], state, (lambda i, h: tick((a + (b - a) * (i + 1) / carry.LAYERS) / cut)) if tick else None); self.remember(ids[:b], state, disk=b - a >= self.LONG)
         t1 = time.time(); out = []; kind = "think" if ids[-1] == self.think else "text"; say = Speaker(self.tok); reason = "length"; call = []; first = None

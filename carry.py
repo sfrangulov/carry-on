@@ -291,13 +291,18 @@ class Engine:
         self.pool.let_go(); self.pool.take(max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.pool.fill()
         if self.core: self.core.pool(self.pool)
     short, seen, shrunk, back, wait = None, -9e9, -9e9, -9e9, 60   # since when memory is short; the last look; when the pool last gave way and came back; how long it then stays small
-    def fit(self, between=False):
+    LONG = (24000, 4.0), (6000, 6.0); talked = -9e9, 0   # from so many tokens on the pool is at most so large; the last long talk and its size
+    def fit(self, between=False, tokens=0):
         """macOS calls memory short for some seconds whenever somebody takes much of it, then it has put idle programs aside and is calm again (measure/pressure.py). So the pool gives way only to a shortage that lasts:
-        a quarter of it after 12 seconds, two fifths after 4 in a critical moment, again if that was not enough, down to 2 GB. Between two answers, after a minute of calm, it takes its full size again; if that brings the shortage back, the next wait is twice as long."""
+        a quarter of it after 12 seconds, two fifths after 4 in a critical moment, again if that was not enough, down to 2 GB. Between two answers, after a minute of calm, it takes its full size again; if that brings the shortage back, the next wait is twice as long.
+        A long talk needs memory itself: from about 10 GB in all macOS swaps and reading falls to a third (tests/long_test.py). So between answers the pool makes room for it, once, and has its size back a minute after the last long turn."""
         if not self.polite: return
         have, p, now = self.pool.n * EXPERT / 1e9, pressure(), clock(); self.short = None if p < 2 else self.short if self.short is not None and now - self.seen < 5 else now; self.seen = now
+        if between and (most := next((g for n, g in self.LONG if tokens > n), 0)): self.talked = now, most
+        top = min(self.gb, self.talked[1]) if now - self.talked[0] < 60 else self.gb
+        if between and have > top + .1: self.resize(top); return
         if p > 1 and have > 2.1 and now - self.short >= (4 if p > 2 else 12): self.wait = min(3600, self.wait * 2) if now - self.back < 300 else 60; self.shrunk = self.short = now; self.resize(max(2, have * (.6 if p > 2 else .75)))
-        elif p < 2 and between and have < self.gb - .1 and now - self.shrunk > self.wait: self.back = now; self.resize(self.gb)
+        elif p < 2 and between and have < top - .1 and now - self.shrunk > self.wait: self.back = now; self.resize(top)
     def fresh(self): return [ArraysCache(size=4 if "ple" in l else 2) if l.is_linear else QSAKVCache() for l in self.layers]
     def read(self, ids, state, tick=None):
         """The text goes through the model; returns the last hidden row."""

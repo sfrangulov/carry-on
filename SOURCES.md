@@ -17,7 +17,7 @@ Checked at the source on 2026-12-31 (GitHub and Hugging Face APIs, licence files
 | Spec-Bench at fd2c1cd | speed on 13 kinds of questions | Apache-2.0 | No |
 | GSM8K (OpenAI) at 3101c7d | quality test, school maths | MIT | No |
 | IFEval (Google) at b58316b, with its judging code | quality test, following instructions | Apache-2.0 | No |
-| OpenAssistant oasst2, GrandMaster-PRO-MAX, glaive-function-calling-v2 | texts for the study of a network that names experts ahead (`studies/oracle`); nothing of it is in the engine | Apache-2.0 | Not now. Answers in the last two were written by other companies' models: ask before anything trained on them is published |
+| OpenAssistant oasst2, GrandMaster-PRO-MAX, glaive-function-calling-v2 | texts for the study of a network that names experts ahead (`studies/oracle`). In the engine only a count: which 65,536 tokens are the most frequent (`core/head_words.npy`, by `studies/head_words.py`); no text of theirs | Apache-2.0 | Not now. Answers in the last two were written by other companies' models: ask before anything trained on them is published |
 | nvidia/OpenCodeInstruct | the same study | CC-BY-4.0 | Not now. NVIDIA must be named if something made from it is published |
 | claude-code-handbook-ru | test document, text for training | CC0, the user's own | No |
 

@@ -120,3 +120,8 @@ ifeval quick: 100 questions
 results/ifeval-exact.jsonl: 100 questions, did all it was told in 71, single demands met 132 of 163
 results/ifeval-quick.jsonl: 100 questions, did all it was told in 78, single demands met 138 of 163
 05:18 finished
+05:33 ifeval to 200 with f7fba3f
+05:51 ifeval exact to 200, exit 0
+06:13 ifeval quick to 200, exit 0
+results/ifeval-exact.jsonl: 200 questions, did all it was told in 140, single demands met 253 of 318
+results/ifeval-quick.jsonl: 200 questions, did all it was told in 146, single demands met 259 of 318
