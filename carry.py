@@ -342,21 +342,22 @@ class Engine:
             x, h, w, idx, s, shared = V.front(l, h, a, c); h = V.back(pool.all, x, h, w, mx.array(pool.need(i, np.array(idx))), s, shared)
         return V._hyper_connection(self.mixer, h)
     def logits(self, hidden): return self.V._linear(self.lm.lm_head, hidden)[0].astype(mx.float32)
-    def write(self, ids, state, length, limit=512, stop=(), past=(), block=8, pace=0, seed=None, **how):
+    def write(self, ids, state, length, limit=512, stop=(), past=(), block=8, pace=0, seed=None, shy=None, **how):
         """Yields tokens. ids: the last 1 to 8 tokens of the text, not read yet; state: what read() made of the `length` tokens before them, past: those tokens.
         At the end the state holds self.length tokens: everything but the last token yielded.
-        block: at most so many tokens a pass, 1: no proposals; pace: not more tokens a second than this, for a cool Mac; how: temperature, top_p, top_k, min_p."""
-        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); core.l.core_ahead(core.c, self.ahead if self.ahead is not None else 0 if 0 < pace <= 20 else 1); dice = Dice(seed); place = length + len(ids); draw = (lambda z, at, words: pick(z, dice, at, words=words, **how)) if how.get("temperature") else None; past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
+        block: at most so many tokens a pass, 1: no proposals; pace: not more tokens a second than this, for a cool Mac; how: temperature, top_p, top_k, min_p.
+        shy: for each token what is added to its logit, unless the token before it is one of those with a value too (talk.py: foreign letters in the middle of a sentence)."""
+        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); core.l.core_ahead(core.c, self.ahead if self.ahead is not None else 0 if 0 < pace <= 20 else 1); dice = Dice(seed); place = length + len(ids); see = lambda z, last, words=slice(None): real(z) if shy is None or shy[last] else real(z) + shy[words]; draw = (lambda z, last, at, words: pick(see(z, last, words), dice, at, words=words, **how)) if how.get("temperature") else None; past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
         head = core.head and block > 1
         if head: t, h = self.tail if self.tail and self.tail[0] == past[-len(self.tail[0]):] else ([], np.zeros((1, 8192), np.uint16)); core.past_of_head(h, [*t[1:], ids[0]] if t else [])
         try:
-            z = core.step(ids, 0); keep = len(ids); b = pick(real(z[-1]), dice, place, **how); place += 1; echo.add([b]); new = [*ids[1:], b]; done = 1; t = time.monotonic(); yield b
+            z = core.step(ids, 0); keep = len(ids); b = pick(see(z[-1], ids[-1]), dice, place, **how); place += 1; echo.add([b]); new = [*ids[1:], b]; done = 1; t = time.monotonic(); yield b
             while b not in stop and done < limit:
                 most = min(block, limit - done) - 1; prop = echo.say(most)
                 if head: mine, p = core.guess(new, 0 if len(prop) > self.trust else min(most, self.dare), self.sure, draw, place); prop = prop if len(prop) > self.trust or prop and prop[:len(mine)] == mine else mine
                 z = core.step([b, *prop], keep); new = []
                 for j in range(len(prop) + 1):
-                    b = pick(real(z[j]), dice, place, **how); place += 1; new.append(b)
+                    b = pick(see(z[j], b), dice, place, **how); place += 1; new.append(b)
                     if b in stop or j == len(prop) or b != prop[j]: break
                 keep = len(new); self.passes += 1; self.took.append((len(prop) + 1, keep)); done += keep; echo.add(new, len(prop))
                 if pace: t = max(t + keep / pace, time.monotonic() - .5); time.sleep(max(0, t - time.monotonic()))

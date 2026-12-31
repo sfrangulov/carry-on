@@ -22,6 +22,7 @@ MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed. T
 | `--quick` | **not the exact model**: an expert with a small say that is not in memory is left out instead of waited for. See "Quick mode" |
 | `--idle 15` | after so many minutes without work the model leaves the memory; back in 2.4 s |
 | `--no-think` | answers without thoughts |
+| `--foreign` | Chinese and Korean words are not held back in other texts, see "Foreign words" |
 | `--no-save` | nothing is written to the disk |
 
 Long texts read once are kept in `~/.cache/carry-on/states-half` (token numbers and the model's state, up to 6 GB, on this Mac only): the text can be restored from them, so use `--no-save` for private papers. The server listens on this Mac only and refuses pages from other sites.
@@ -134,7 +135,7 @@ Writing:
 5. **The model's own look-ahead head.** Qwen4 comes with a small head that guesses the token after the next one; the MLX build leaves it out. Ours is in 4 bits with 64 of its 256 experts, 143 MB. It chooses among the 65,536 most frequent tokens only: 1.0 ms a guess in place of 2.5, right as often as before. It proposes up to two tokens when it is at least half sure. Every guess is checked by the model itself, so the text does not change.
 6. **An expert is read once for all tokens of a pass.** Four neighbouring tokens ask for 32 experts, only 19 of them different. Together with inner loops the compiler had left rolled up, a pass of four tokens fell from 36 ms on the GPU to 29, one of two from 22 to 20.
 7. **The text as its own draft.** When the last three tokens have stood in the text before, what followed them then is proposed again and checked in one pass. Good for edits of code.
-8. **One throw of the dice for both.** With a temperature the head and the model draw with the same random number, known for every place in the text beforehand. Guesses come true more often and the answers keep exactly the model's distribution: 2 to 8% quicker. The same `seed` gives the same text. Choosing a token out of 248,320 takes 0.3 ms; until 2026-12-31 it took 1.5, about 4.6 ms a pass. The speeds in this file are greedy and never had that loss, but every talk with a temperature did, pi among them.
+8. **One throw of the dice for both.** With a temperature the head and the model draw with the same random number, known for every place in the text beforehand. Guesses come true more often and the answers keep exactly the model's distribution: 2 to 8% quicker. The same `seed` gives the same text. Choosing a token out of 248,320 takes 0.3 ms; until 2026-12-31 it took 1.5, about 4.6 ms a pass. The speeds in this file are greedy and never had that loss, but every talk with a temperature did, pi among them: the change made it 3.8% quicker with 4 GB and 6.8% with 8 (`measure/choose.py`, a Russian and a code question, two seeds).
 9. **float16 in place of bfloat16.** An M2 has no bfloat16 in hardware. All scales of the experts fit float16 without loss and the products run 1.45 times quicker, with 11 bits in place of 8.
 
 Reading:
@@ -142,6 +143,12 @@ Reading:
 10. **The text stands still, the model rides past it.** Layer after layer comes from the SSD while the one before is computed. The router's wishes go first, the rest follows by worth while there is time. What the pool holds is copied from there. A piece of 300 tokens, usual for an agent, needs half the experts of a layer and takes half the time of bringing all.
 11. **Sparse attention that reads its keys once.** Every token looks at its own 512 blocks of 4 tokens. Eight heads share keys and values, so one threadgroup serves all eight where they lie: 15 ms in place of 76 after 61,000 tokens. It is hardly slower in a long talk than in a short one.
 12. **Wide pieces for the experts.** Attention and recurrence go by 512 tokens, the experts by 2,048: a quarter less time for them. The GPU always has the next piece in its queue.
+
+## Foreign words
+
+Qwen4 drops Chinese and Korean words into Russian sentences: «Хочешь, я挖ну глубже». This is the model, not the engine: others count it with full 16-bit weights in vLLM and SGLang too ([discussion 45](https://huggingface.co/Qwen/Qwen4-35B-A3B/discussions/45)). At the places where they slipped into real answers the core and MLX give them the same odds (`tests/cjk_test.py`, the last 3,000 tokens of the talk). In the whole talk of 14,500 tokens they stood first, second and sixth among the candidates, from the state kept over many turns as from a fresh reading (`studies/cjk_talk.py`).
+
+The chat and the server hold these words back: a token with such letters gets 4 less in its logit when the one before it has none. In three Russian answers, 790 tokens at temperature 1, 1.9 slips were to be expected in 1,000 places, with the rule 0.00 (`tests/shy_test.py`). Chinese, Japanese and Korean that was asked for came out the same in 4 of 5 greedy answers; in the fifth a gloss changed, so the rule is off when the question speaks of these languages or is written in them. Here the answers leave the model's exact odds; `--foreign` brings them back. English words in the middle of a Russian sentence are not caught. The speed and quality figures in this file were taken without the rule.
 
 ## Quick mode
 

@@ -1,6 +1,6 @@
 """One conversation partner on top of the engine: chat template, saved states (nothing is read twice), thoughts, answers and tool calls apart.
 Texts whose state is worth keeping lie in ~/.cache/carry-on/states: token numbers and numbers of the model, on this Mac only."""
-import copy, hashlib, json, os, time
+import copy, hashlib, json, os, re, time
 import mlx.core as mx, numpy as np
 from mlx_lm.tool_parsers import qwen3_coder
 from mlx_vlm.models.cache import ArraysCache
@@ -31,11 +31,22 @@ def copied(state):   # other array objects over the same memory: MLX copies on w
 
 class Talk:
     ROOM, DISK, LONG = 7e8, 6e9, 1500   # bytes for states in memory, beside the newest, and on the disk; shorter texts are not worth a file
-    def __init__(self, gb=4.0, save=True, pace=0, quick=False, home=carry.HOME):
+    def __init__(self, gb=4.0, save=True, pace=0, quick=False, foreign=False, home=carry.HOME):
         self.e = e = carry.Engine(home, gb, polite=True); e.home = e.QUICK if quick else e.home; self.pace = pace; self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
         self.stop = {i("<|im_end|>"), i("<|endoftext|>")}; self.start, self.think, self.unthink, self.tool, self.untool = (i(x) for x in ("<|im_start|>", "<think>", "</think>", "<tool_call>", "</tool_call>")); os.makedirs(STATES, exist_ok=True)
         try: self.how = {k: v for k, v in json.load(open(f"{e.model_path}/generation_config.json")).items() if k in ("temperature", "top_p", "top_k")}
         except OSError: self.how = dict(temperature=1.0, top_p=.95, top_k=20)
+        self.shy = None if foreign else self.held_back(-4.0)
+    def held_back(self, by):
+        """Qwen4 drops Chinese and Korean words into Russian sentences, in every engine and with full weights too (tests/cjk_test.py). Its tokens with such letters get `by` added when the token before has none:
+        a slip was at most about as likely as the right word, where Chinese is asked for it leads by far more."""
+        bs = [*range(33, 127), *range(161, 173), *range(174, 256)]; byte = {chr(b): b for b in bs} | {chr(256 + k): b for k, b in enumerate(x for x in range(256) if x not in bs)}; a = np.zeros(self.e.cfg.vocab_size, np.float32)   # the letters that stand for bytes in the vocabulary
+        for t, i in self.tok.get_vocab().items():
+            if i < a.size and any(0xE3 <= byte.get(c, 0) <= 0xED for c in t): a[i] = by   # first bytes of U+3000 to U+DFFF
+        return a
+    def shy_for(self, messages):
+        """Nothing is held back when the user writes with such letters or speaks of these languages."""
+        said = next((str(m.get("content") or "") for m in reversed(messages) if m.get("role") == "user"), ""); return None if re.search("[\u3040-\ud7af]|\\bкита[йяе]|япон|\\bкоре[йяею]|иерогл|chinese|china|japan|korea|mandarin|hanzi|kanji", said, re.I) else self.shy
     def close(self): self.kept = []; self.e.close()
     # ---- saved states
     def remember(self, ids, state, disk=False):
@@ -97,13 +108,13 @@ class Talk:
             if m.get("tool_calls"): m["tool_calls"] = [{**c, "function": {**c["function"], "arguments": json.loads(a or "{}") if isinstance(a := c["function"].get("arguments"), str) else a or {}}} for c in m["tool_calls"]]
             ms.append(m)
         return self.tok.encode(self.tok.apply_chat_template(ms, tools=tools or None, tokenize=False, add_generation_prompt=True, reasoning_effort=effort), add_special_tokens=False)
-    def answer(self, ids, limit=4096, tools=None, tick=None, block=8, seed=None, **how):
+    def answer(self, ids, limit=4096, tools=None, tick=None, block=8, seed=None, shy=None, **how):
         """Yields (kind, text): "think", "text", "tool" (a dict), last "end" with the figures. how: temperature, top_p, top_k, min_p; the model's own values by default."""
         e = self.e; t0 = time.time(); cut = max(len(ids) - 8, len(ids) - 1 - ids[::-1].index(self.start) if self.start in ids else 0) if len(ids) > 8 else 1; cut = max(1, min(cut, len(ids) - 1)); had, state = self.recall(ids[:cut + 1]); e.fit(True, len(ids))
         for a, b in self.parts(ids, len(had), cut):   # what other questions may share is read and saved on its own
             e.read(ids[a:b], state, (lambda i, h: tick((a + (b - a) * (i + 1) / carry.LAYERS) / cut)) if tick else None); self.remember(ids[:b], state, disk=b - a >= self.LONG)
         t1 = time.time(); out = []; kind = "think" if ids[-1] == self.think else "text"; say = Speaker(self.tok); reason = "length"; call = []; first = None
-        for b in e.write(ids[cut:], state, cut, limit, self.stop, ids[:cut], block, self.pace, seed, **{**self.how, **how}):
+        for b in e.write(ids[cut:], state, cut, limit, self.stop, ids[:cut], block, self.pace, seed, shy, **{**self.how, **how}):
             first = first or time.time(); out.append(b)
             if b in self.stop: reason = "stop"; break
             if kind == "tool":
