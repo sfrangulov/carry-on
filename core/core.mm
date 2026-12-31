@@ -301,15 +301,11 @@ mul(l.sdown, w.a1, one, T); bind({pool[6], pool[7], pool[8], w.a, todo, w.said})
       [enc endEncoding]; enc = nil; [cb commit]; [cb waitUntilCompleted]; kept = 0; if (cb.error) { error = cb.error.localizedDescription.UTF8String; return 1; } return 0;
     }
   }
-  void grow(size_t want) {   // room for the attention's state
-    want = (want + 4095) & ~size_t(4095); if (want <= cap) return; ready.cb = nil;
-    for (auto& l : layer) if (!l.lin) {
-      Arg K = make(want * 1024), V = make(want * 1024), IK = make(want * 256), BK = make(want * 64);
-      if (cap) for (int k = 0; k < 2; k++) { memcpy(K.p() + k * want * 512, l.K.p() + k * cap * 512, (L + TM) * 512); memcpy(V.p() + k * want * 512, l.V.p() + k * cap * 512, (L + TM) * 512); }
-      if (cap) { memcpy(IK.p(), l.IK.p(), (L + TM) * 256); memcpy(BK.p(), l.BK.p(), (L + TM) / 4 * 256); } leave(l.K); leave(l.V); leave(l.IK); leave(l.BK); l.K = K; l.V = V; l.IK = IK; l.BK = BK;
-    }
-    leave(score); score = make(want / 4 * 4 * TM); cap = want;
+  // What attention keeps of the talk lies in MLX's memory, with room for `size` tokens; it is lent for one answer
+  void lend(Layer& l, void* K, void* V, void* IK, void* BK, size_t size) {
+    give_back(l); l.K = wrap(K, size * 1024); l.V = wrap(V, size * 1024); l.IK = wrap(IK, size * 256); l.BK = wrap(BK, size * 64); if (size != cap) { leave(score); score = make(size * TM); cap = size; }
   }
+  void give_back(Layer& l) { ready.cb = nil; for (Arg* a : {&l.K, &l.V, &l.IK, &l.BK}) { leave(*a); *a = {}; } }
 };
 
 extern "C" {
@@ -377,11 +373,9 @@ void* core_part(Core* c, const char* what, int i) {
   str w(what); Layer& l = c->layer[i < 0 ? 0 : i]; Arg a{}; if (w == "S") a = l.S; else if (w == "conv") a = l.hist.at(size_t(c->ring - 3) * H * 2); else if (w == "K") a = l.K; else if (w == "V") a = l.V; else if (w == "IK") a = l.IK; else if (w == "BK") a = l.BK; else if (w == "ple") a = c->phist.at(size_t(c->pring - 9) * H * 2);
   else if (w == "logits") a = c->logits; else if (w == "guess") a = c->g.logits; else if (w == "hidden") a = c->hidden; else if (w == "h") a = c->h; else if (w == "x") a = c->x; else if (w == "branch") a = c->branch; else if (w == "slots") a = c->slots; else if (w == "orouter") a = c->orouter; else if (w == "share") a = c->share; else return nullptr; return a.p();
 }
-void core_begin(Core* c, int length, int room, const int64_t* before) { @autoreleasepool { c->ready.cb = nil; c->last_ids.clear(); c->before[0] = before[0]; c->before[1] = before[1]; c->L = 0; c->grow(room); c->L = length; c->kept = 0; c->ring = 3; c->pring = 9; } }
-// Between answers a long talk (over 16,384 tokens, 330 MB) lies in MLX only
-void core_lean(Core* c) { @autoreleasepool { if (c->cap <= 16384) return; c->ready.cb = nil; for (auto& l : c->layer) if (!l.lin) for (Arg* a : {&l.K, &l.V, &l.IK, &l.BK}) { c->leave(*a); *a = {}; } c->cap = 0; [c->home commit]; } }
-size_t core_room(Core* c) { return c->cap; }
-int core_grow(Core* c, int room) { @autoreleasepool { c->grow(room); return 0; } }
+void core_begin(Core* c, int length, const int64_t* before) { @autoreleasepool { c->ready.cb = nil; c->last_ids.clear(); c->before[0] = before[0]; c->before[1] = before[1]; c->L = length; c->kept = 0; c->ring = 3; c->pring = 9; } }
+void core_lend(Core* c, int i, void* K, void* V, void* IK, void* BK, size_t size) { @autoreleasepool { c->lend(c->layer[i], K, V, IK, BK, size); } }
+void core_return(Core* c) { @autoreleasepool { for (auto& l : c->layer) if (!l.lin) c->give_back(l); [c->home commit]; } }
 int core_flush(Core* c, int keep) { return c->flush(keep); }
 int core_step(Core* c, const int* ids, int T, int keep) { return c->step(ids, T, keep); }
 }

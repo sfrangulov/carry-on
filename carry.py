@@ -91,15 +91,45 @@ def attention(q, k, v, *blocks, scale, block_size, causal, mask_factory, theirs=
     return theirs(q, k, v, *blocks, scale=scale, block_size=block_size, causal=causal, mask_factory=mask_factory, **how)
 language.dispatch_qsa_attention = attention
 
+class Memory(QSAKVCache):
+    """What an attention layer keeps of a talk, once, in one place: MLX adds to it while it reads, the Metal core while it writes, bookmarks lean on it.
+    This object is only a length over that place, so its copy is a bookmark. Who goes on from the end adds there; who goes on from the middle gets a place of their own."""
+    SPARE, index_block_ratio = 4096, 4
+    def __init__(self): self.offset, self.place = 0, None
+    keys, values = property(lambda s: s.place and s.place.k), property(lambda s: s.place and s.place.v)
+    index_keys, arrays = property(lambda s: s.place and s.place.ik[:, :s.offset]), property(lambda s: [s.place.k, s.place.v, s.place.ik, s.place.bk] if s.place else [])
+    def room(self, more, kind=mx.float16):
+        """Space for `more` tokens after mine; one layer at a time, so that a growing talk never lies twice."""
+        p, n = self.place, self.offset; mine = p is not None and p.end == n
+        if mine and n + more <= p.size: return
+        size = -(-(n + more) // self.SPARE) * self.SPARE; new = [mx.zeros(s, p.k.dtype if p else kind) for s in ((1, 2, size, 256), (1, 2, size, 256), (1, size, 128), (1, 1, size // 4, 128))]
+        if n: new = [mx.slice_update(x, old[..., :m, :], mx.array([0]), axes=(-2,)) for x, old, m in zip(new, self.arrays, (n, n, n, n // 4))]
+        mx.eval(new); mine or setattr(self, "place", p := types.SimpleNamespace(end=n, blocks=min(p.blocks, n // 4) if p else 0)); p.k, p.v, p.ik, p.bk = new; p.size = size; del new
+        mx.clear_cache()
+    def at(self, n): self.offset = self.place.end = n; self.place.blocks = n // 4   # the core has written so far
+    def update_indexer(self, keys, position_ids):
+        n, T = self.offset, keys.shape[1]; self.room(T, keys.dtype); p = self.place; p.blocks = min(p.blocks, n // 4); p.ik[:, n:n + T] = keys; p.end = n + T; return p.ik[:, :n + T], mx.broadcast_to(mx.arange(n + T, dtype=mx.int32), (*position_ids.shape[:-1], n + T))
+    def update_and_fetch(self, k, v): n, p = self.offset, self.place; self.offset = m = p.end; p.k[..., n:m, :] = k; p.v[..., n:m, :] = v; return p.k[..., :m, :], p.v[..., :m, :]
+    def summed(self, indexer, m):
+        """One key for every 4 tokens, the first m of them; only new ones are computed."""
+        p = self.place; f = p.blocks
+        if m > f: p.bk[:, :, f:m] = indexer._apply_rope(indexer.k_layernorm(p.ik[:, 4 * f:4 * m].reshape(1, m - f, 4, 128).astype(mx.float32).mean(2).astype(p.ik.dtype))[:, None], 4 * mx.arange(f, m, dtype=mx.int32)[None]); p.blocks = m
+        return p.bk[:, :, :m]
+    @property
+    def index_block_keys(self): m = min(self.place.blocks, self.offset // 4) if self.place else 0; return self.place.bk[:, :, :m] if m else None
+    @index_block_keys.setter
+    def index_block_keys(self, k): p = self.place; f, m = p.blocks, k.shape[2]; p.bk[:, :, f:m] = k[:, :, f:]; p.blocks = m
+    @property
+    def state(self): n = self.offset; return (self.keys[..., :n, :], self.values[..., :n, :], self.index_keys, mx.arange(n)[None], self.index_block_keys, 4) if self.place else (None,) * 6
+    @state.setter
+    def state(self, new): k, v, ik, _, bk, _ = new; n = self.offset = k.shape[2]; self.place = types.SimpleNamespace(k=k, v=v, ik=ik, bk=mx.zeros((1, 1, 0, 128), ik.dtype) if bk is None else bk, end=n, size=n, blocks=0 if bk is None else bk.shape[2])
+
 def select(self, qk, cache, position_ids, theirs=language.Qwen4ExpQSAIndexer.select_from_projected):
     """Which blocks each token looks at: the model's own steps, but the best 512 are picked by a kernel of ours in place of sorting all."""
     B, T, _ = qk.shape
     if B != 1 or T <= BLOCK or cache is None or qk.dtype != mx.float16 or cache.offset + T <= DENSE: return theirs(self, qk, cache, position_ids)
-    ends = getattr(cache, "index_offset", cache.offset) + mx.arange(T, dtype=mx.int32) + 1; position_ids = self._default_position_ids(1, cache.offset, T) if position_ids is None else position_ids
-    qk = qk.reshape(1, T, 5, 128); q = self._apply_rope(self.q_layernorm(qk[:, :, :4]).transpose(0, 2, 1, 3), position_ids); raw, at = cache.update_indexer(qk[:, :, 4], position_ids)
-    n, k = raw.shape[1] // 4, getattr(cache, "index_block_keys", None); f = 0 if k is None else k.shape[2]
-    if n > f: new = self._apply_rope(self.k_layernorm(raw[:, 4 * f:4 * n].reshape(1, n - f, 4, 128).astype(mx.float32).mean(2).astype(raw.dtype))[:, None], at[..., 4 * mx.arange(f, n)]); k = mx.concatenate([k, new], axis=2) if f else new
-    cache.index_block_keys, cache.index_block_ratio = k, 4; score = mx.maximum(q.astype(mx.float32) @ k.astype(mx.float32).swapaxes(-1, -2), 0).sum(1)
+    ends = cache.offset + mx.arange(T, dtype=mx.int32) + 1; position_ids = self._default_position_ids(1, cache.offset, T) if position_ids is None else position_ids
+    qk = qk.reshape(1, T, 5, 128); q = self._apply_rope(self.q_layernorm(qk[:, :, :4]).transpose(0, 2, 1, 3), position_ids); raw, _ = cache.update_indexer(qk[:, :, 4], position_ids); k = cache.summed(self, raw.shape[1] // 4); score = mx.maximum(q.astype(mx.float32) @ k.astype(mx.float32).swapaxes(-1, -2), 0).sum(1)
     return types.SimpleNamespace(selected_blocks=best(score[0], ends)[None], query_ends=ends[None], complete_counts=ends[None] // 4, left_padding=mx.zeros((1,), mx.int32), key_len=raw.shape[1], zero_padding=True)
 language.Qwen4ExpQSAIndexer.select_from_projected = select
 
@@ -280,7 +310,7 @@ class Engine:
     trust = int(os.environ.get("TRUST", 99))   # an echo longer than this needs no word of the head; 99: the head always vouches, 32 against 29 tokens a second on edits and code
     def __init__(self, home=HOME, gb=4.0, polite=False):
         """gb: memory for experts. polite: give some of it back while the Mac is short of memory; never more than gb."""
-        self.polite, self.gb = polite, gb; mx.set_cache_limit(600_000_000)   # more spare memory makes reading slower, not faster
+        self.polite, self.gb = polite, gb; mx.set_cache_limit(150_000_000)   # more spare memory does not make reading quicker
         ix = json.load(open(f"{home}/index.json")); self.model_path = os.path.join(home, ix["model"])
         self.cfg = c = TextConfig(**{**{k: v for k, v in ix["text_config"].items() if v is not None and k in TextConfig.__dataclass_fields__}, "ple_storage": {"manifest": f"{home}/table.json"}})
         self.pool = Pool(home, max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.lm = lm = LanguageModel(c)
@@ -308,22 +338,27 @@ class Engine:
         if between and have > top + .1: self.resize(top); return
         if p > 1 and have > 2.1 and now - self.short >= (4 if p > 2 else 12): self.wait = min(3600, self.wait * 2) if now - self.back < 300 else 60; self.shrunk = self.short = now; self.resize(max(2, have * (.6 if p > 2 else .75)))
         elif p < 2 and between and have < top - .1 and now - self.shrunk > self.wait: self.back = now; self.resize(top)
-    def fresh(self): return [ArraysCache(size=4 if "ple" in l else 2) if l.is_linear else QSAKVCache() for l in self.layers]
+    def fresh(self): return [ArraysCache(size=4 if "ple" in l else 2) if l.is_linear else Memory() for l in self.layers]
+    RIDE = 8192   # tokens that the model rides past at once: a whole long text would lie in memory twice, 16 KB a token
     def read(self, ids, state, tick=None):
-        """The text goes through the model; returns the last hidden row."""
+        """The text goes through the model; returns the last hidden row. The cuts fall where the pieces of a whole text have theirs, so the numbers are the same to the bit."""
+        T = len(ids); cuts = [*range(0, max(1, T - WIDE), self.RIDE), T]
+        for a, b in zip(cuts, cuts[1:]): out = self.ride(ids[a:b], state, tick and (lambda i, h: tick((a * LAYERS + (b - a) * (i + 1)) / T - 1, h)))
+        return out
+    def ride(self, ids, state, tick=None):
         ids = np.asarray(ids, np.int64)[None]; T = ids.shape[1]; pool = self.pool; belt = T > SMALL
         h = mx.tile(self.embed(ids), (1, 1, self.cfg.hc_count)); ids = mx.array(ids)
         for l in self.layers: l.mlp.switch_mlp._seen = None
         if belt: pool.start()
         for i, (l, c) in enumerate(zip(self.layers, state)):
-            sw = l.mlp.switch_mlp
+            sw = l.mlp.switch_mlp; l.is_linear or c.room(T); keeps = lambda: c.state if l.is_linear else c.arrays
             if belt: pool.go_on(i); sw._seen = []
             out = []
             for a in range(0, T, STEP):   # the first half of the layer: recurrence or attention
                 x = h[:, a:a + STEP]; x = first(l, x, ids[:, a:a + STEP], "causal" if x.shape[1] > 1 and not l.is_linear else None, c); out.append(x)
-                if T > STEP: mx.async_eval(x, c.state); mx.eval(out[-1 - AHEAD:-AHEAD])   # the GPU always has the next piece, the memory holds few
+                if T > STEP: mx.async_eval(x, keeps()); mx.eval(out[-1 - AHEAD:-AHEAD])   # the GPU always has the next piece, the memory holds few
             h = out[0] if len(out) == 1 else mx.concatenate(out, axis=1); out = []
-            for a in range(0, T, WIDE): sw._last = a + WIDE >= T; x = second(l, h[:, a:a + WIDE]); mx.eval(x, c.state, (sw._seen or [])[-1:]); out.append(x)   # the second: experts, cheaper in wide pieces
+            for a in range(0, T, WIDE): sw._last = a + WIDE >= T; x = second(l, h[:, a:a + WIDE]); mx.eval(x, keeps(), (sw._seen or [])[-1:]); out.append(x)   # the second: experts, cheaper in wide pieces
             h = out[0] if len(out) == 1 else mx.concatenate(out, axis=1); del out, x
             if belt:
                 s = np.concatenate([np.array(q).reshape(-1, 8) for q in sw._seen]); sw._seen = None; pool.now += 1; pool.keep(i, s)

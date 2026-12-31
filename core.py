@@ -7,7 +7,7 @@ def build():
     lib, src = f"{HERE}/core/libcore.dylib", f"{HERE}/core/core.mm"
     if not os.path.exists(lib) or os.path.getmtime(lib) < os.path.getmtime(src):
         subprocess.run(["clang++", "-std=c++20", "-O3", "-fobjc-arc", "-shared", "-fPIC", "-framework", "Metal", "-framework", "Foundation", "-o", lib, src], check=True)
-    l = C.CDLL(lib); l.core_new.restype = C.c_void_p; l.core_error.restype = C.c_char_p; l.core_part.restype = C.c_void_p; l.core_room.restype = C.c_size_t; l.core_spent.restype = C.c_char_p
+    l = C.CDLL(lib); l.core_new.restype = C.c_void_p; l.core_error.restype = C.c_char_p; l.core_part.restype = C.c_void_p; l.core_spent.restype = C.c_char_p
     return l
 
 def ptr(a): return C.c_void_p(a.ctypes.data)
@@ -44,20 +44,25 @@ class Core:
     def view(self, what, shape, kind=np.uint16, i=-1):
         p = self.l.core_part(self.c, what.encode(), i); return np.ctypeslib.as_array(C.cast(C.c_void_p(p), C.POINTER(C.c_uint8)), (int(np.prod(shape)) * np.dtype(kind).itemsize,)).view(kind).reshape(shape)
     def begin(self, state, length, room=4096):
-        """Take over the state that reading left behind."""
-        self.past = np.array(state[1][3])[0].tolist(); self.l.core_begin(self.c, length, length + room, (C.c_int64 * 2)(*self.past[-2:])); self.length = length; cap = self.cap = self.l.core_room(self.c)
+        """Take over the state that reading left behind. What attention keeps is not copied: the core writes on where MLX has read to."""
+        self.past = np.array(state[1][3])[0].tolist(); self.state = state; self.length = length; self.l.core_begin(self.c, length, (C.c_int64 * 2)(*self.past[-2:])); self.lend(room)
         for i, c in enumerate(state):
             if i % 4 != 3:
                 self.view("conv", (3, 8192), i=i)[:] = half(c[0])[0]; self.view("S", (32, 128, 128), np.float32, i)[:] = np.array(c[1].astype(mx.float32))[0]
                 if i == 1: self.view("ple", (9, 8192))[:] = half(c[2])[0]
-            else:
-                k, v, ik, _, bk, _ = c.state; self.view("K", (2, cap, 256), i=i)[:, :length] = half(k)[0]; self.view("V", (2, cap, 256), i=i)[:, :length] = half(v)[0]; self.view("IK", (cap, 128), i=i)[:length] = half(ik)[0]
-                self.view("BK", (cap // 4, 128), i=i)[:length // 4] = half(bk).reshape(-1, 128)[:length // 4]
         self.keep = 0
+    def lend(self, room):
+        """The core gets the memory of the attention layers, with space for `room` tokens. Until it is back nobody else adds there: who tries gets a copy."""
+        self.lent = []
+        for i, c in enumerate(self.state):
+            if i % 4 == 3: c.room(room); c.summed(self.e.layers[i].self_attn.indexer, self.length // 4); mx.eval(c.arrays); self.cap = c.place.size; self.l.core_lend(self.c, i, *(ptr(np.array(x.view(mx.uint16), copy=False)) for x in c.arrays), C.c_size_t(self.cap)); c.place.end = None; self.lent.append((c, c.place))
+    def back(self):
+        for c, p in self.lent: c.place = p; c.at(self.length)
+        self.lent = []
     def step(self, ids, keep=None):
         """One pass; keep: how many tokens of the pass before stay."""
         keep = self.keep if keep is None else keep; self.past = (self.past + self.last[:keep])[-2:] if keep else self.past; self.length += keep; n = len(ids)
-        if self.length + n > self.cap: self.l.core_grow(self.c, self.length + n + 4096); self.cap = self.l.core_room(self.c)
+        if self.length + n > self.cap: self.back(); self.lend(4096)
         if self.l.core_step(self.c, (C.c_int * n)(*ids), n, keep): self.check()
         self.last = list(ids); self.keep = n; return self.view("logits", (n, self.V))
     def embed(self, ids): return plain(*(m[ids] for m in self.e.embed._m))
@@ -80,16 +85,13 @@ class Core:
         if g == -2: self.check()
         return out, all_
     def end(self, state, keep=None):
-        """Give the state back to MLX, so that the next text can be read."""
-        keep = self.keep if keep is None else keep; self.past += self.last[:keep]; self.length += keep; self.keep = 0; n, cap = self.length, self.cap
+        """The state belongs to MLX again, so that the next text can be read."""
+        keep = self.keep if keep is None else keep; self.past += self.last[:keep]; self.length += keep; self.keep = 0; n = self.length
         if self.l.core_flush(self.c, keep): self.check()
         back = lambda a: mx.array(a).view(mx.float16)[None]
         for i, c in enumerate(state):
             if i % 4 != 3:
                 c[0] = back(self.view("conv", (3, 8192), i=i)); c[1] = mx.array(self.view("S", (32, 128, 128), np.float32, i))[None]
                 if i == 1: c[2] = back(self.view("ple", (9, 8192))); c[3] = mx.array(np.array(self.past[-2:], np.int64))[None]
-            else:
-                k, v = (back(self.view(w, (2, cap, 256), i=i)[:, :n]) for w in "KV"); pos = c.index_position_ids; more = mx.arange(pos.shape[-1], n, dtype=pos.dtype); more = mx.broadcast_to(more, (*pos.shape[:-1], n - pos.shape[-1]))
-                bk = self.view("BK", (cap // 4, 128), i=i)[:n // 4]; b0 = c.index_block_keys; b0 = b0 if b0 is None else back(bk).reshape(*b0.shape[:-2], n // 4, 128); c.state = (k, v, back(self.view("IK", (cap, 128), i=i)[:n]), mx.concatenate([pos, more], axis=-1), b0, c.index_block_ratio)
-        mx.eval([c.state for c in state]); self.l.core_lean(self.c); return n
+        mx.eval([c.state for c in state[:3] + state[4:] if not hasattr(c, "place")]); self.back(); self.l.core_return(self.c); self.state = None; return n
 from carry import real

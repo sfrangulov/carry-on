@@ -11,26 +11,31 @@ STATES = os.path.expanduser(os.environ.get("STATES", "~/.cache/carry-on/states-h
 
 class Saved:
     """The model's state after a text, so that the text need not be read again. What attention keeps only grows as a talk goes on: a shorter text leans on the longer one's
-    memory, so that a bookmark in a long talk costs 65 MB and not a gigabyte."""
-    def __init__(self, ids, state):
-        self.ids, self.state = list(ids), copied(state); size = lambda recurrent: sum(x.nbytes for c in self.state if isinstance(c, ArraysCache) == recurrent for x in (c.cache if recurrent else c.state) if isinstance(x, mx.array)); self.own, self.shared = size(True), [size(False)]
+    memory (carry.Memory), so that a bookmark in a long talk costs 65 MB and not a gigabyte."""
+    def __init__(self, ids, state): self.ids, self.state = list(ids), copied(state); self.own = sum(x.nbytes for c in self.state if isinstance(c, ArraysCache) for x in c.cache if isinstance(x, mx.array))
+    memory = property(lambda s: s.state[3].place)   # the same object: the same memory, in all layers
+    shared = property(lambda s: sum(x.nbytes for c in s.state[3::4] for x in c.arrays))
     def starts(self, other): return len(self.ids) < len(other.ids) and other.ids[:len(self.ids)] == self.ids
     def lean(self, other):
-        n = len(self.ids)
-        for a, b in zip(self.state, other.state):
-            if not isinstance(a, ArraysCache): k, v, ik, pos, bk, ratio = b.state; a.state = (k[..., :n, :], v[..., :n, :], ik[..., :n, :], pos[..., :n], bk if bk is None else bk[..., :n // 4, :], ratio); mx.eval([x for x in a.state if isinstance(x, mx.array)])
-        self.shared = other.shared
-def copied(state):   # other array objects over the same memory: MLX copies on write
-    out = []
-    for c in state:
-        d = copy.copy(c); f = lambda x: x[...] if isinstance(x, mx.array) else x
-        if isinstance(d, ArraysCache): d.cache = [f(x) for x in c.cache]
-        else: d.__dict__.update({k: f(v) for k, v in c.__dict__.items()})
-        out.append(d)
+        for a, b in zip(self.state[3::4], other.state[3::4]): a.place = b.place
+def write(path, arrays, meta):
+    """A safetensors file straight from where the numbers lie: mx.save_safetensors first makes a second copy of all of them."""
+    kind = {mx.float16: "F16", mx.float32: "F32", mx.int32: "I32", mx.int64: "I64"}; head, at = {"__metadata__": meta}, 0
+    for k, x in arrays.items(): head[k] = {"dtype": kind[x.dtype], "shape": x.shape, "data_offsets": [at, at + x.nbytes]}; at += x.nbytes
+    h = json.dumps(head).encode(); h += b" " * (-len(h) % 8)
+    with open(path, "wb") as f:
+        f.write(len(h).to_bytes(8, "little") + h)
+        for x in arrays.values():
+            a = np.array(x.view(mx.uint16) if x.dtype == mx.float16 else x, copy=False)
+            for i in np.ndindex(a.shape[:-2]): f.write(np.ascontiguousarray(a[i]))
+def copied(state):   # other objects over the same memory: what is recurrent MLX copies on write, for the rest see carry.Memory
+    out = [copy.copy(c) for c in state]
+    for d in out:
+        if isinstance(d, ArraysCache): d.cache = [x[...] if isinstance(x, mx.array) else x for x in d.cache]
     return out
 
 class Talk:
-    ROOM, DISK, LONG = 7e8, 6e9, 1500   # bytes for states in memory, beside the newest, and on the disk; shorter texts are not worth a file
+    ROOM, DISK, LONG, LITTLE = 7e8, 6e9, 1500, 4096   # bytes for states in memory, beside the newest, and on the disk; shorter texts are not worth a file; so many tokens are soon read again
     def __init__(self, gb=4.0, save=True, pace=0, quick=False, foreign=False, home=carry.HOME):
         self.e = e = carry.Engine(home, gb, polite=True); e.home = e.QUICK if quick else e.home; self.pace = pace; self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
         self.stop = {i("<|im_end|>"), i("<|endoftext|>")}; self.start, self.think, self.unthink, self.tool, self.untool = (i(x) for x in ("<|im_start|>", "<think>", "</think>", "<tool_call>", "</tool_call>")); os.makedirs(STATES, exist_ok=True)
@@ -57,14 +62,16 @@ class Talk:
         if disk and self.save and len(ids) >= max(self.LONG, 2 * self.on_disk(new.ids)[0]):   # a growing talk is written again only when it has doubled
             a = np.array(ids, np.int32); path = f"{STATES}/{hashlib.sha256(a.tobytes()).hexdigest()[:24]}"
             if not os.path.exists(path + ".safetensors"):
-                T, ratio = {}, {}
-                for i, c in enumerate(state):
-                    for j, x in enumerate(c.cache if isinstance(c, ArraysCache) else c.state):
-                        if isinstance(x, mx.array): T[f"{i}.{j}"] = mx.contiguous(x)
-                        elif x is not None: ratio[f"{i}.{j}"] = x
-                mx.save_safetensors(path + ".part.safetensors", T, {"plain": json.dumps(ratio), "model": self.e.model_path}); a.tofile(path + ".ids"); os.rename(path + ".part.safetensors", path + ".safetensors"); self.tidy()
+                parts = {f"{i}.{j}": x for i, c in enumerate(state) for j, x in enumerate(c.cache if isinstance(c, ArraysCache) else c.state) if x is not None}; plain = {k: x for k, x in parts.items() if not isinstance(x, mx.array)}
+                write(path + ".part.safetensors", {k: x for k, x in parts.items() if k not in plain}, {"plain": json.dumps(plain), "model": self.e.model_path}); a.tofile(path + ".ids"); os.rename(path + ".part.safetensors", path + ".safetensors"); self.tidy()
     def thin(self):   # the newest always stays
-        while len(self.kept) > 1 and sum(k.own for k in self.kept) + sum(x[0] for x in {id(k.shared): k.shared for k in self.kept if k.shared is not self.kept[-1].shared}.values()) > self.ROOM: self.kept.pop(0)
+        while len(self.kept) > 1 and sum(k.own for k in self.kept) + sum({id(k.memory): k.shared for k in self.kept if k.memory is not self.kept[-1].memory}.values()) > self.ROOM: self.kept.pop(0)
+    def turn_back(self, best):
+        """The talk goes on from the middle of what memory holds. What followed there is given up if it was little or the lesser half of the talk: then nothing is copied. Else both ways stay."""
+        n, end = len(best.ids), best.memory.end
+        if n < end and (end - n <= self.LITTLE or 2 * n >= end):
+            self.kept = [k for k in self.kept if k.memory is not best.memory or len(k.ids) <= n]
+            for c in best.state[3::4]: c.place.end = n
     def on_disk(self, ids, less=0):
         """The longest text with a file that this one starts with: its length and the file."""
         a = np.array(ids, np.int32); n, path = 0, None
@@ -85,11 +92,12 @@ class Talk:
             if meta.get("model") == self.e.model_path:
                 plain = json.loads(meta["plain"]); state = self.e.fresh(); os.utime(path)
                 for i, c in enumerate(state):
-                    v = [T.get(f"{i}.{j}", plain.get(f"{i}.{j}")) for j in range(len(c.cache) if isinstance(c, ArraysCache) else 6)]
-                    if isinstance(c, ArraysCache): c.cache = v
-                    else: c.state = tuple(v)
-                T.pop("seen", None); mx.eval(list(T.values())); best = Saved(ids[:n], state); self.kept.append(best); self.thin()
-        return (list(best.ids), copied(best.state)) if best else ([], self.e.fresh())
+                    v = [T.pop(f"{i}.{j}", plain.get(f"{i}.{j}")) for j in range(len(c.cache) if isinstance(c, ArraysCache) else 6)]
+                    if isinstance(c, ArraysCache): c.cache = v; mx.eval([x for x in v if isinstance(x, mx.array)])
+                    else: c.state = v; del v; c.room(carry.Memory.SPARE); mx.clear_cache()
+                best = Saved(ids[:n], state); self.kept.append(best); self.thin()
+        if best: self.turn_back(best); return list(best.ids), copied(best.state)
+        return [], self.e.fresh()
     def parts(self, ids, a, cut):
         """Where to stop reading and save: before the last message, and where a long text read earlier went another way."""
         at = [i for i, x in enumerate(ids[:cut]) if x == self.start]; stops = {at[-1]} if at else set(); x = np.array(ids[:cut], np.int32); old = [np.array(k.ids, np.int32) for k in self.kept] + [np.fromfile(f"{STATES}/{f}", np.int32) for f in os.listdir(STATES) if f.endswith(".ids")]
