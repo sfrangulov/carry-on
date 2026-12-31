@@ -22,7 +22,7 @@ An engine of our own that runs a model of 35 billion parameters, which asks for 
 
 ## Install
 
-Needed: a Mac with Apple silicon and 16 GB, 70 GB of free disk (32 stay), [uv](https://docs.astral.sh/uv/), the command line tools of Xcode (`xcode-select --install`). Tried from an empty folder on 2026-12-31 with macOS 26.7.1: the pack came out the same to the byte as the one in use. In the folder of the project:
+Needed: a Mac with Apple silicon and 16 GB, 70 GB of free disk (32 stay), [uv](https://docs.astral.sh/uv/), the command line tools of Xcode (`xcode-select --install`). Tried from an empty folder on 2026-12-31 with macOS 26.7.1, only the model of step 2 was already on the disk. The common layers, the embeddings, the head and one layer of experts came out the same to the byte as in the pack in use, the server answered. In the folder of the project:
 
 ```
 # 1. Python and the libraries, at pinned versions: some seconds
