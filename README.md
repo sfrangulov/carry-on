@@ -103,26 +103,16 @@ So for an agent that reads much and writes little 4 GB is as good as 8. An older
 
 ## As an agent in pi
 
-`pi-box` starts the [pi](https://pi.dev) coding agent with a model on this Mac, locked in a sandbox (Anthropic's `sandbox-runtime`). pi itself asks for no permissions. In the box it reads and writes only the folder it is started in and has no internet; other programs on this Mac answer it on `localhost`. Twenty attempts, 14 of them to get out, went as they should.
+The [pi](https://pi.dev) coding agent talks to the server as to any OpenAI API. On this Mac `my pi` does all of it: it starts the server when none runs and opens pi in the folder it is called from (`--fast` for 8 GB, `--sandbox`, `--status`, `--stop`; code in the repository `my`, `src/my/pi/`). By hand:
 
-Once, to have it as a command: `ln -s "$PWD/pi-box" ~/.local/bin/pi-box`. Then:
+    ./carry-on serve &
+    pi --model carry-on/qwen4-35b-a3b --thinking low
 
-    cd some/project && pi-box        # Neutrino-2
-    cd some/project && pi-box qwen   # Qwen4 in this engine, thoughts low
-    cd some/project && pi-box qwen 8 # the same with 8 GB for experts; close another pi with Qwen4 first
-    cd some/project && pi-box open   # no sandbox: pi does whatever you may do and asks nothing; also `open qwen`
+pi has to know the server: provider `carry-on` in `~/.pi/agent/models.json` with `baseUrl` `http://127.0.0.1:8765/v1`, `api` `openai-completions`, 65,536 tokens of context.
 
-Two small tasks with hidden tests (`tests/pi_test.py`, `versus/pi_models.sh`), 2026-12-31, mains power, five runs a model in a row:
+Two small tasks with hidden tests (`tests/pi_test.py`), 2026-12-31, mains power, `--gb 4`, thoughts low, five runs in a row: 4 solved, 82 to 220 s, mean 153, 3,081 tokens written on average. The lost run failed the three tests of what the function returns; what the script prints was right. Its files are gone, so the cause is not known for sure. Earlier runs on the first task alone, with a longer prompt and partly on battery: thoughts high solved it but took over 4 minutes, low solved 1 of 2 (the other was stopped at 4 minutes), off solved 1 of 2 and said "all tests passed" about the one it lost.
 
-| | Neutrino-2, thoughts medium | Qwen4 here, `--gb 4`, thoughts low |
-|---|---|---|
-| Solved | 5 of 5 | 4 of 5 |
-| Time of a run | 71 to 107 s, mean 87 | 82 to 220 s, mean 153 |
-| Tokens written, mean | 2,007 | 3,081 |
-
-The run Qwen4 lost failed the three tests of what the function returns; what the script prints was right. Its files are gone, so the cause is not known for sure. Earlier runs on the first task alone, with a longer prompt and partly on battery: thoughts high solved it but took over 4 minutes, low solved 1 of 2 (the other was stopped at 4 minutes), off solved 1 of 2 and said "all tests passed" about the one it lost.
-
-Neutrino-2 is Inkling 2 Mini pressed by Fermion Research into 4.8 GB. The weights can be downloaded, the licence is their own (free for personal use; companies register or pay) and the program that runs it is partly closed, so its server has a sandbox of its own (`~/projects/test/neutrino-2/serve.sh`). Two tasks say little about other work: Russian texts and long documents were not compared here.
+Neutrino-2, a model of 4.8 GB, was tried beside it: 5 of 5 on the same tasks in 87 s on average, but in long lists it repeats itself without end. It was not kept (`../neutrino-2/README.md`).
 
 ## How it works
 

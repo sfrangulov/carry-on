@@ -1,5 +1,5 @@
 """pi_test.py [LEVEL] [SECONDS]: the task of agent_test.py given to the pi coding agent (pi.dev) in Russian, through the running server. Needs the provider carry-on in ~/.pi/agent/models.json.
-Hidden tests judge the result. LEVEL: off, low, high or xhigh, how much the model thinks. SECONDS: pi is stopped after them, 300 if not given. BOX=1 starts pi through pi-box, in the sandbox. MODEL=provider/id: another model of pi than ours. WORK=logs: another task, a script that keeps the newest logs."""
+Hidden tests judge the result. LEVEL: off, low, high or xhigh, how much the model thinks. SECONDS: pi is stopped after them, 300 if not given. BOX=1 starts pi through `my pi --sandbox`. MODEL=provider/id: another model of pi than ours. WORK=logs: another task, a script that keeps the newest logs."""
 import ast, json, os, shutil, subprocess, sys, tempfile, threading, time
 level, most = sys.argv[1] if len(sys.argv) > 1 else "high", float(sys.argv[2]) if len(sys.argv) > 2 else 300; here = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); home = os.path.realpath(tempfile.mkdtemp(prefix="pi-")); given = {}
 for n in ast.parse(open(f"{here}/tests/agent_test.py").read()).body:
@@ -44,7 +44,7 @@ class Hidden(unittest.TestCase):
 '''
 # stderr to a file outside the sandbox makes node abort at its start, hence /dev/null
 t0 = last = time.time(); wrote = turns = bad = thought = 0; doing = ""
-r = subprocess.Popen([f"{here}/pi-box" if os.environ.get("BOX") else "pi", "-p", "--mode", "json", "--no-session", "--model", os.environ.get("MODEL", "carry-on/qwen4-35b-a3b"), "--thinking", level, TASK], cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True); late = threading.Timer(most, lambda: os.killpg(r.pid, 15)); late.start()
+r = subprocess.Popen([*(["my", "pi", "--sandbox"] if os.environ.get("BOX") else ["pi"]), "-p", "--mode", "json", "--no-session", "--model", os.environ.get("MODEL", "carry-on/qwen4-35b-a3b"), "--thinking", level, TASK], cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True); late = threading.Timer(most, lambda: os.killpg(r.pid, 15)); late.start()
 for line in r.stdout:
     e = json.loads(line); now = time.time()
     if e["type"] == "message_update":
