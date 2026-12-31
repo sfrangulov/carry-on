@@ -8,7 +8,7 @@ Reading uses mlx-vlm's layers; the pool, the ride, the loop and the Metal core t
 
   carry.py pack MODEL OUT      MLX build of the model -> files laid out for this engine
 """
-import collections, concurrent.futures as cf, ctypes, fcntl, glob, json, mmap, os, struct, sys, threading, time, types
+import collections, concurrent.futures as cf, ctypes, fcntl, glob, json, mmap, os, shutil, struct, sys, threading, time, types
 import mlx.core as mx, mlx.nn as nn, numpy as np
 from mlx_vlm.models.cache import ArraysCache
 from mlx_vlm.models.qwen4_exp import language, ple_storage
@@ -30,6 +30,10 @@ THIRD = sum(BYTES[:3]); EXPERT = sum(BYTES); assert THIRD * 3 == EXPERT and THIR
 
 # ---------------------------------------------------------------- files
 def halves(raw): return (np.frombuffer(raw, np.uint16).astype(np.uint32) << 16).view(np.float32).astype(np.float16).tobytes()   # exact for all experts of this model
+def small_files(model, out):
+    """Tokenizer, chat template and settings of the model go into the pack, so that the source can be deleted."""
+    os.makedirs(f"{out}/model", exist_ok=True)
+    for f in ("config.json", "generation_config.json", "chat_template.jinja", "tokenizer.json", "tokenizer_config.json"): shutil.copyfile(f"{model}/{f}", f"{out}/model/{f}")
 def pack(model, out):
     os.makedirs(f"{out}/experts", exist_ok=True); T = {}
     for f in sorted(glob.glob(f"{model}/model-*.safetensors")):
@@ -53,7 +57,8 @@ def pack(model, out):
     embed = {k.rsplit(".", 1)[1]: rest.pop(k) for k in list(rest) if k.startswith("model.embed_tokens.")}
     mx.save_safetensors(f"{out}/dense.safetensors", rest); mx.save_safetensors(f"{out}/embed.safetensors", embed)
     if not os.path.exists(f"{out}/table.json"): ple_storage.materialize_interleaved_ple_store(model, f"{out}/table.json", data_file="table.rows")
-    json.dump(dict(model=os.path.abspath(model), text_config=json.load(open(f"{model}/config.json"))["text_config"]), open(f"{out}/index.json", "w"))
+    small_files(model, out)
+    json.dump(dict(model="model", text_config=json.load(open(f"{model}/config.json"))["text_config"]), open(f"{out}/index.json", "w"))
 
 def pack_head(source, out=HOME, few=64):
     """The model's own look-ahead head (mtp.*, left out of the MLX build; studies/fetch_head.py brings it): 4 bits, only the experts it uses most."""
@@ -276,7 +281,7 @@ class Engine:
     def __init__(self, home=HOME, gb=4.0, polite=False):
         """gb: memory for experts. polite: give some of it back while the Mac is short of memory; never more than gb."""
         self.polite, self.gb = polite, gb; mx.set_cache_limit(600_000_000)   # more spare memory makes reading slower, not faster
-        ix = json.load(open(f"{home}/index.json")); self.model_path = ix["model"]
+        ix = json.load(open(f"{home}/index.json")); self.model_path = os.path.join(home, ix["model"])
         self.cfg = c = TextConfig(**{**{k: v for k, v in ix["text_config"].items() if v is not None and k in TextConfig.__dataclass_fields__}, "ple_storage": {"manifest": f"{home}/table.json"}})
         self.pool = Pool(home, max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.lm = lm = LanguageModel(c)
         for i, l in enumerate(lm.model.layers): l.mlp.switch_mlp = Switch(self.pool, i)

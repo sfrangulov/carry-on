@@ -13,7 +13,7 @@ uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r requi
 ./carry-on serve             # OpenAI chat API at http://127.0.0.1:8765/v1
 ```
 
-MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed. The head comes from `Qwen/Qwen4-35B-A3B` at c93e56b; without it everything works, only slower. The core builds itself with clang at the first start (Xcode command line tools).
+MODEL is the folder of `lmstudio-community/Qwen4-35B-A3B-MLX-4bit` at 6a3a6ed. The head comes from `Qwen/Qwen4-35B-A3B` at c93e56b; without it everything works, only slower. The core builds itself with clang at the first start (Xcode command line tools). After these steps MODEL and `head-bf16.safetensors` can be deleted: the pack holds the tokenizer and the settings too (tried with the source hidden and the network closed).
 
 | Option | Meaning |
 |---|---|
