@@ -108,6 +108,7 @@ Once, to have it as a command: `ln -s "$PWD/pi-box" ~/.local/bin/pi-box`. Then:
 
     cd some/project && pi-box        # Neutrino-2
     cd some/project && pi-box qwen   # Qwen4 in this engine, thoughts low
+    cd some/project && pi-box qwen 8 # the same with 8 GB for experts; close another pi with Qwen4 first
     cd some/project && pi-box open   # no sandbox: pi does whatever you may do and asks nothing; also `open qwen`
 
 Two small tasks with hidden tests (`tests/pi_test.py`, `versus/pi_models.sh`), 2026-12-31, mains power, five runs a model in a row:
