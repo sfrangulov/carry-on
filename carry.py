@@ -346,7 +346,7 @@ class Engine:
         """Yields tokens. ids: the last 1 to 8 tokens of the text, not read yet; state: what read() made of the `length` tokens before them, past: those tokens.
         At the end the state holds self.length tokens: everything but the last token yielded.
         block: at most so many tokens a pass, 1: no proposals; pace: not more tokens a second than this, for a cool Mac; how: temperature, top_p, top_k, min_p."""
-        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); core.l.core_ahead(core.c, self.ahead if self.ahead is not None else 0 if 0 < pace <= 20 else 1); dice = Dice(seed); place = length + len(ids); draw = (lambda z, at: pick(z, dice, at, **how)) if how.get("temperature") else None; past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
+        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); core.l.core_ahead(core.c, self.ahead if self.ahead is not None else 0 if 0 < pace <= 20 else 1); dice = Dice(seed); place = length + len(ids); draw = (lambda z, at, words: pick(z, dice, at, words=words, **how)) if how.get("temperature") else None; past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
         head = core.head and block > 1
         if head: t, h = self.tail if self.tail and self.tail[0] == past[-len(self.tail[0]):] else ([], np.zeros((1, 8192), np.uint16)); core.past_of_head(h, [*t[1:], ids[0]] if t else [])
         try:
@@ -394,13 +394,14 @@ class Dice:
             x ^= x >> np.uint64(31)
         return -np.log(-np.log(((x >> np.uint64(11)).astype(np.float64) + .5) * 2.0 ** -53))
 def allowed(z, temperature, top_p=1.0, top_k=0, min_p=0.0):
-    """The tokens that may be drawn and their chances."""
-    m = z.max(); c = np.flatnonzero(z > m - 20 * temperature)
-    if top_k and c.size > top_k: c = c[np.argpartition(-z[c], top_k - 1)[:top_k]]
-    c = c[np.argsort(-z[c], kind="stable")]; p = np.exp((z[c] - m).astype(np.float64) / temperature); p /= p.sum(); n = max(1, int((np.cumsum(p) - p < top_p).sum())); n = min(n, max(1, int((p >= min_p * p[0]).sum()))); return c[:n], p[:n] / p[:n].sum()
-def pick(z, dice, place, temperature=0.0, **how):
+    """The tokens that may be drawn and their chances, the likeliest first; of equals the one with the lower number."""
+    m = z.max(); low = m - np.float32(20 * temperature)
+    if top_k and z.size > 64 * top_k: low = max(low, np.nextafter(np.partition(z[::16], -top_k)[-top_k], np.float32(-np.inf)))   # the k-th best of every 16th token is never above the k-th best of all: some hundreds are left to sort, not all
+    c = np.flatnonzero(z > low); c = c[np.argsort(-z[c], kind="stable")][:top_k or None]; p = np.exp((z[c] - m).astype(np.float64) / temperature); p /= p.sum(); n = max(1, int((np.cumsum(p) - p < top_p).sum())); n = min(n, max(1, int((p >= min_p * p[0]).sum()))); return c[:n], p[:n] / p[:n].sum()
+def pick(z, dice, place, temperature=0.0, words=None, **how):
+    """words: the tokens that z speaks of, all of them by default."""
     if not temperature: return int(z.argmax())
-    c, p = allowed(z, temperature, **how); return int(c[np.argmax(np.log(p) + dice.noise(place, c))])
+    c, p = allowed(z, temperature, **how); c = c if words is None else words[c]; return int(c[np.argmax(np.log(p) + dice.noise(place, c))])
 def core_of(engine):
     from core import Core
     return Core(engine)

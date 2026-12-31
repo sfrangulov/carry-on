@@ -134,7 +134,7 @@ Writing:
 5. **The model's own look-ahead head.** Qwen4 comes with a small head that guesses the token after the next one; the MLX build leaves it out. Ours is in 4 bits with 64 of its 256 experts, 143 MB. It chooses among the 65,536 most frequent tokens only: 1.0 ms a guess in place of 2.5, right as often as before. It proposes up to two tokens when it is at least half sure. Every guess is checked by the model itself, so the text does not change.
 6. **An expert is read once for all tokens of a pass.** Four neighbouring tokens ask for 32 experts, only 19 of them different. Together with inner loops the compiler had left rolled up, a pass of four tokens fell from 36 ms on the GPU to 29, one of two from 22 to 20.
 7. **The text as its own draft.** When the last three tokens have stood in the text before, what followed them then is proposed again and checked in one pass. Good for edits of code.
-8. **One throw of the dice for both.** With a temperature the head and the model draw with the same random number, known for every place in the text beforehand. Guesses come true more often and the answers keep exactly the model's distribution: 2 to 8% quicker. The same `seed` gives the same text.
+8. **One throw of the dice for both.** With a temperature the head and the model draw with the same random number, known for every place in the text beforehand. Guesses come true more often and the answers keep exactly the model's distribution: 2 to 8% quicker. The same `seed` gives the same text. Choosing a token out of 248,320 takes 0.3 ms; until 2026-12-31 it took 1.5, about 4.6 ms a pass. The speeds in this file are greedy and never had that loss, but every talk with a temperature did, pi among them.
 9. **float16 in place of bfloat16.** An M2 has no bfloat16 in hardware. All scales of the experts fit float16 without loss and the products run 1.45 times quicker, with 11 bits in place of 8.
 
 Reading:
@@ -165,7 +165,7 @@ Reading:
 | Splitting an expert's read into parts | the SSD needs 0.5 ms for one expert either way |
 | Unpacking weights to 16 bits for reading | 5 to 15% a product for four times the memory |
 | A draft from past sessions, a draft network (DFlash2) | no better than (7) on our tasks |
-| Rust for the Python part | at most 2 of 29 ms a token were outside the GPU and the SSD; most of that is gone (2) |
+| Rust for the Python part | at most 2 of 29 ms a token were outside the GPU and the SSD; most of that is gone (2), with a temperature (8) too |
 
 ## Limits
 
