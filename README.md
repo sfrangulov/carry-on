@@ -331,7 +331,7 @@ zsh tests/fetch_benches.sh                       # the public benchmarks at the 
 | Speed against the rivals | `zsh versus/all.sh`: needs `llama-server` and `macmon` from Homebrew and the rivals' weights, an hour or more |
 | Our speed alone, some minutes | `.venv/bin/python versus/ours.py 4 200 ru,code,edit` |
 | Spec-Bench | `.venv/bin/python versus/spec_bench.py exact 128 5 8` |
-| Quality on tasks | `zsh versus/night2.sh quality`, one to two hours |
+| Quality on tasks | `zsh versus/night2.sh quality`, one to two hours; `zsh versus/night_fine.sh 1 8` waits for the night and gives way to whoever uses the server |
 | Quality of the weights | `PACK=FOLDER .venv/bin/python studies/weights_test.py ~/.cache/carry-on/texts/ru.txt 5` |
 | Is the core right? | `tests/core_test.py`, `tests/block_test.py`, `tests/quality.py FILE`, `tests/truth_test.py` |
 | Is the state right? | `tests/once_test.py`, `tests/ways_test.py`, `tests/saved_test.py`, `tests/broken_test.py`, `tests/resize_test.py` |

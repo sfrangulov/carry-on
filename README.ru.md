@@ -331,7 +331,7 @@ zsh tests/fetch_benches.sh                       # открытые бенчма
 | Скорость против соперников | `zsh versus/all.sh`: нужны `llama-server` и `macmon` из Homebrew и веса соперников, час или больше |
 | Только наша скорость, несколько минут | `.venv/bin/python versus/ours.py 4 200 ru,code,edit` |
 | Spec-Bench | `.venv/bin/python versus/spec_bench.py exact 128 5 8` |
-| Качество на задачах | `zsh versus/night2.sh quality`, один-два часа |
+| Качество на задачах | `zsh versus/night2.sh quality`, один-два часа; `zsh versus/night_fine.sh 1 8` ждёт ночи и уступает тому, кто обращается к серверу |
 | Качество весов | `PACK=ПАПКА .venv/bin/python studies/weights_test.py ~/.cache/carry-on/texts/ru.txt 5` |
 | Верно ли считает ядро? | `tests/core_test.py`, `tests/block_test.py`, `tests/quality.py FILE`, `tests/truth_test.py` |
 | Верно ли хранится состояние? | `tests/once_test.py`, `tests/ways_test.py`, `tests/saved_test.py`, `tests/broken_test.py`, `tests/resize_test.py` |
