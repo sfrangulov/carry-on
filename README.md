@@ -159,7 +159,7 @@ The values of Table 5 were obtained at different stages of development. They sho
 | One copy of the conversation state | memory at 61,000 tokens, 2 GB pool | 8.1 GB | 6.0 GB |
 | Processing in parts of 8,192 tokens | memory at 61,000 tokens | 8.9 GB | 6.8 GB |
 | Own kernels for the experts and for the mixing of the four streams in processing | 4,096 tokens of code, tokens per second | 547 | 580 |
-| Rows of the n-gram table read by `pread` in place of a mapped file | 2,048 tokens of a text not read before, tokens per second | 427 | 528 |
+| Rows of the n-gram table read by `pread` in place of a mapped file | 2,048 tokens of a text not read before, tokens per second | 498 | 553 |
 | Of the index keys of single tokens only those of the unfinished block of 4 are kept | conversation state, bytes per token | 23,680 | 21,120 |
 
 Enlarging the pool from 4 to 8 GB reduces the number of misses about threefold. A 10 GB pool was slower than 8 GB because the operating system ran short of memory.
