@@ -38,8 +38,9 @@ def small_files(model, out):
     os.makedirs(f"{out}/model", exist_ok=True)
     for f in ("config.json", "generation_config.json", "chat_template.jinja", "tokenizer.json", "tokenizer_config.json"): shutil.copyfile(f"{model}/{f}", f"{out}/model/{f}")
 def pack(model, out):
+    if not (files := sorted(glob.glob(f"{model}/model-*.safetensors"))): raise SystemExit(f"! no model in {model}")
     os.makedirs(f"{out}/experts", exist_ok=True); T = {}
-    for f in sorted(glob.glob(f"{model}/model-*.safetensors")):
+    for f in files:
         with open(f, "rb") as h: n = struct.unpack("<Q", h.read(8))[0]; head = json.loads(h.read(n))
         for k, v in head.items():
             if k != "__metadata__": T[k] = (f, 8 + n + v["data_offsets"][0], v["shape"])

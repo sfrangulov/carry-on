@@ -13,8 +13,9 @@ say "1 of 5: Python and the libraries"
 
 if [[ ! -e $B-gsq/index.json ]]; then
   say "2 of 5: the model, 32.2 GB, then the trained experts, 16.6 GB"
-  M=$(.venv/bin/hf download lmstudio-community/Qwen4-35B-A3B-MLX-4bit --revision 6a3a6ed7b4200b658fb10b690d869272e93cb598 | tail -1); M=${M#path=}
-  G=$(.venv/bin/hf download ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf --revision 5b8788d17dd22efd7ba0b78c05ac2d02ce35a121 | tail -1); G=${G#path=}
+  get() { .venv/bin/hf download "$@"; GOT=$(.venv/bin/hf download "$@" --quiet 2>/dev/null | tail -1); [[ -e $GOT ]] || { echo "! not downloaded: $1"; exit 1; } }
+  get lmstudio-community/Qwen4-35B-A3B-MLX-4bit --revision 6a3a6ed7b4200b658fb10b690d869272e93cb598; M=$GOT
+  get ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf --revision 5b8788d17dd22efd7ba0b78c05ac2d02ce35a121; G=$GOT
 
   say "3 of 5: small parts of other builds, 3.4 GB"
   for x in head:head-bf16 fine:fine-8bit outputs:outputs-bf16; do [[ -e $C/${x#*:}.safetensors ]] || $P fetch.py ${x%:*}; done
