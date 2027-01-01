@@ -70,7 +70,7 @@ def texts(names, tok, n, skip=0):
 class Lab:
     def __init__(self):
         from transformers import AutoTokenizer
-        self.e = carry.Engine(gb=1.4); self.e.pool.let_go(); self.o = Original(self.e.cfg); self.tok = AutoTokenizer.from_pretrained(self.e.model_path); mx.clear_cache(); mx.set_cache_limit(2_000_000_000)   # the next layer takes the memory of the last one: new memory from macOS costs seconds
+        self.e = carry.Engine(carry.OURS, 1.4); self.e.pool.let_go(); self.o = Original(self.e.cfg); self.tok = AutoTokenizer.from_pretrained(self.e.model_path); mx.clear_cache(); mx.set_cache_limit(2_000_000_000)   # the next layer takes the memory of the last one: new memory from macOS costs seconds
     def run(self, pieces, variants, layers=carry.LAYERS, watch=None, say=True):
         """variants: name -> (common layers, experts: function of the layer). watch(layer, name, [x, idx, s, y by piece]) sees the work of the experts. The first variant is the reference."""
         e, o = self.e, self.o; ids = [mx.array(np.array(x, np.int64))[None] for _, x in pieces]; H = {}; emb = o.w["model.language_model.embed_tokens.weight"]
