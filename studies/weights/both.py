@@ -1,7 +1,7 @@
-"""both.py PIECES [exam]: two packs as they were built, against the original and the pack of today: common layers with more 8 bits, and our experts or the trained ones."""
+"""both.py PIECES [exam | fresh]: the packs as they were built, against the original and the pack in use until now: common layers with more 8 bits with our experts, the trained ones or both (ours in the first and last ten layers, which quarters.py found to want them). exam: the first pieces of the open texts; fresh: those after the first 14, by which nothing was ever chosen."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from lab import *; from gsq_lab import fits; from listen import pieces
+from lab import *; from gsq_lab import fits; from listen import pieces; from quarters import some
 if __name__ == "__main__":
-    n = int(sys.argv[1]) if len(sys.argv) > 1 else 3; lab = Lab(); exam = "exam" in sys.argv; P = pieces("exam", lab.tok, n) if exam else texts(("ru.txt", "en.txt", "code.txt"), lab.tok, n); new = Mixed(lab, lambda k: True, "new", f"{os.path.dirname(carry.OURS)}/qwen4-35b-a3b-4bit-finer")
-    V = {"original": ("16", original_experts), "4 bits, 4 and 8": ("pack", pack_experts), "finer, experts ours": (new, pack_experts), "finer, experts trained": (new, fits)}
-    H, ids = lab.run(P, V); out = lab.score(H, ids, P, V); np.savez(f"{ORIG}/../lab/both{"-exam" * exam}.npz", **{k.replace(" ", "_").replace(",", ""): v for k, v in out.items()}); print("GB at most:", round(mx.get_peak_memory() / 1e9, 2))
+    n = int(sys.argv[1]) if len(sys.argv) > 1 else 3; lab = Lab(); part = next((a for a in sys.argv[2:]), ""); P = {"exam": lambda: pieces("exam", lab.tok, n), "fresh": lambda: pieces("exam", lab.tok, 14 + n)[14:], "": lambda: texts(("ru.txt", "en.txt", "code.txt"), lab.tok, n)}[part](); new = Mixed(lab, lambda k: True, "new", f"{os.path.dirname(carry.OURS)}/qwen4-35b-a3b-4bit-finer")
+    V = {"original": ("16", original_experts), "4 bits, 4 and 8": ("pack", pack_experts), "finer, experts ours": (new, pack_experts), "finer, experts trained": (new, fits), "finer, trained in 10-29": (new, some(range(10, 30)))}; out = f"{ORIG}/../lab/both{'-' * bool(part)}{part}.npz"
+    H, ids = lab.run(P, V); np.savez(out, **{k.replace(" ", "_").replace(",", ""): v for k, v in lab.score(H, ids, P, V).items()}); print("GB at most:", round(mx.get_peak_memory() / 1e9, 2)); part and os.system(f"{sys.executable} {__file__.rsplit('/', 1)[0]}/by_kind.py {out} {n} {14 * (part == 'fresh')}")
