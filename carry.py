@@ -19,7 +19,9 @@ from look import best, look
 import rows
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HOME = os.path.expanduser(os.environ.get("PACK", "~/.cache/carry-on/qwen4-35b-a3b-4bit-fine"))   # scales and biases in float16: an M2 has no bfloat16 in hardware
+PACKS = [os.path.expanduser(f"~/.cache/carry-on/qwen4-35b-a3b-{x}") for x in ("gsq", "4bit-fine")]   # trained experts of 2 and 3 bits, or ours of 4: the first that is built (small.py)
+HOME = os.path.expanduser(os.environ.get("PACK") or next((x for x in PACKS if os.path.exists(f"{x}/index.json")), PACKS[-1]))   # scales and biases in float16: an M2 has no bfloat16 in hardware
+OURS = os.path.expanduser(os.environ.get("PACK") or PACKS[-1])   # the pack that this file makes
 EXPERTS, LAYERS, STEP, BLOCK, SMALL, TAIL = 256, 40, 512, 8, 100, 256; WIDE = 2048; AHEAD = 1; DENSE = 2048
 # one expert on the disk: three matrices, each with its scales and biases, one after another, whole pages
 PARTS = [(p, k) for p in ("gate_proj", "up_proj", "down_proj") for k in ("weight", "scales", "biases")]
@@ -61,7 +63,7 @@ def pack(model, out):
     small_files(model, out)
     json.dump(dict(model="model", text_config=json.load(open(f"{model}/config.json"))["text_config"]), open(f"{out}/index.json", "w"))
 
-def pack_head(source, out=HOME, few=64):
+def pack_head(source, out=OURS, few=64):
     """The model's own look-ahead head (mtp.*, left out of the MLX build; fetch.py brings it): 4 bits, only the experts it uses most."""
     w, o = mx.load(source), {}; keep = json.load(open(f"{HERE}/core/head_experts.json"))[:int(few)]
     def add(k, x, bits=4): q = mx.quantize(x.astype(mx.float32), group_size=64, bits=bits); o.update({f"{k}.{n}": v if n == "weight" else v.astype(mx.float16) for n, v in zip(("weight", "scales", "biases"), q)}); mx.eval(q)
@@ -73,7 +75,7 @@ def pack_head(source, out=HOME, few=64):
         else: o[k + ".weight"] = x.astype(mx.float16)
     m = np.full(EXPERTS, 0xffffffff, np.uint32); m[keep] = np.arange(len(keep)); o["mtp.map"] = mx.array(m); mx.save_safetensors(f"{out}/head.safetensors", o)
 
-def pack_fine(old, finer, out=HOME):
+def pack_fine(old, finer, out=OURS):
     """The pack again with 8 bits where they pay: hyper-connections, token embeddings, keys and values of the n-gram table (studies/finer_test.py: 0.2 GB more, most of the gain of 8 bits for all common layers). finer: those layers of Unsloth's MLX build, from fetch.py. All else is the old pack, by hard links."""
     os.makedirs(f"{out}/experts"); shutil.copytree(f"{old}/model", f"{out}/model"); [shutil.copyfile(f"{old}/{f}", f"{out}/{f}") for f in ("index.json", "table.json")]
     for f in ("table.rows", "head.safetensors", *(f"experts/{i:02d}.bin" for i in range(LAYERS))): os.link(f"{old}/{f}", f"{out}/{f}")

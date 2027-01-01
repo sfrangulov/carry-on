@@ -1,5 +1,6 @@
 """long_test.py TURNS TOKENS: a growing agent talk through the server: every turn calls a tool that returns about so many tokens of real code. What do a turn, the writing and the memory cost as the talk grows?"""
 import glob, json, os, subprocess, sys, time, urllib.request
+sys.path.insert(0, __file__.rsplit("/", 2)[0]); from talk import STATES   # the same folder as the server's, when both are started with the same PACK and STATES
 turns, size = int(sys.argv[1]), int(sys.argv[2]); src = "\n".join(open(f, encoding="utf-8").read() for f in sorted(glob.glob(__file__.rsplit("/", 2)[0] + "/.venv/lib/python3.13/site-packages/mlx_vlm/models/qwen*/language.py"))); part = size * 4
 tools = [{"type": "function", "function": {"name": "read_file", "description": "Read a part of a source file", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "part": {"type": "integer"}}, "required": ["path", "part"]}}}]
 def ask(ms, **k): return json.load(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8765/v1/chat/completions", json.dumps(dict(messages=ms, tools=tools, reasoning_effort="none", temperature=0, **k)).encode(), {"Content-Type": "application/json"}), timeout=600))
@@ -7,6 +8,6 @@ ms = [{"role": "system", "content": "You are a coding agent. You review a code b
 for i in range(turns):
     ms += [{"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": "language.py", "part": i})}}]}, {"role": "tool", "tool_call_id": f"c{i}", "content": src[i * part:(i + 1) * part]}]
     t = time.time(); r = ask(ms, max_tokens=160, tool_choice="auto"); x = r["timings"]; m = r["choices"][0]["message"]; w = time.time() - t
-    used = os.popen(f"footprint -p {pid} 2>/dev/null | grep -m1 -o 'Footprint: [0-9.]* [GM]B'").read().strip(); disk = subprocess.run(["du", "-sm", os.path.expanduser("~/.cache/carry-on/states-half")], capture_output=True, text=True).stdout.split()[0]
+    used = os.popen(f"footprint -p {pid} 2>/dev/null | grep -m1 -o 'Footprint: [0-9.]* [GM]B'").read().strip(); disk = subprocess.run(["du", "-sm", STATES], capture_output=True, text=True).stdout.split()[0]
     print(f"turn {i + 1:2}: talk {x['prompt']:6} tokens, new {x['prompt'] - x['known']:5} | {w:5.1f} s: read {x['read_s']:5.1f} s = {(x['prompt'] - x['known']) / max(.01, x['read_s']):4.0f} tok/s, wrote {x['written']} at {x['per_s']} tok/s | {used}, states on the disk {disk} MB | {(m['content'] or str(m.get('tool_calls')))[:70]!r}", flush=True)
     ms.append({"role": "assistant", "content": m["content"] or ""}); ms.append({"role": "user", "content": "Next part."})

@@ -82,5 +82,5 @@ def judge(F, heads, P, learn, ids):
 if __name__ == "__main__":
     learn, mode, name = int(sys.argv[1]), sys.argv[2], sys.argv[3]; lab = Lab(); from gsq_lab import fits; which = fits if "trained" in sys.argv[4:] else pack_experts; mx.set_memory_limit(9_000_000_000); P = pieces("learn", lab.tok, learn) + texts(("ru.txt", "en.txt", "code.txt"), lab.tok, 2) + pieces("exam", lab.tok, 14); two = Two(lab, P, learn, mode, name, which); print(len(P), "pieces,", learn, "to learn from", flush=True)
     for l in range(carry.LAYERS): two.layer(l)
-    F, w, v = two.head(); mx.save_safetensors(f"{LAB}/{name}.safetensors", two.new); p = mx.load(f"{carry.HOME}/dense.safetensors"); old = mx.dequantize(p["lm_head.weight"], p["lm_head.scales"], p["lm_head.biases"], group_size=64, bits=4).astype(mx.float16)
+    F, w, v = two.head(); mx.save_safetensors(f"{LAB}/{name}.safetensors", two.new); p = mx.load(f"{carry.OURS}/dense.safetensors"); old = mx.dequantize(p["lm_head.weight"], p["lm_head.scales"], p["lm_head.biases"], group_size=64, bits=4).astype(mx.float16)
     judge(F, {"original": (0, w), "new, original output matrix": (1, w), "new, output matrix of the pack": (1, old), "new": (1, v)}, P, learn, two.ids); print("GB at most:", round(mx.get_peak_memory() / 1e9, 2)); [os.remove(f"{LAB}/{f}") for f in os.listdir(LAB) if f.endswith(".tmp")]

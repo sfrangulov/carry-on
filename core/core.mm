@@ -37,9 +37,12 @@ static double now_ms() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
 static std::mutex big_mu; static std::map<uintptr_t, std::pair<__weak id<MTLBuffer>, size_t>> big;
 typedef id<MTLBuffer> (*NewBuffer)(id, SEL, NSUInteger, MTLResourceOptions) __attribute__((ns_returns_retained)); static NewBuffer plain_new = nullptr;
 static id<MTLBuffer> noted_new(id self, SEL op, NSUInteger n, MTLResourceOptions o) __attribute__((ns_returns_retained));
-static id<MTLBuffer> noted_new(id self, SEL op, NSUInteger n, MTLResourceOptions o) { id<MTLBuffer> b = plain_new(self, op, n, o); if (b && n >= 1 << 20 && b.storageMode == MTLStorageModeShared) { std::lock_guard<std::mutex> k(big_mu); big[uintptr_t(b.contents)] = {b, size_t(n)}; } return b; }
+static id<MTLBuffer> noted_new(id self, SEL op, NSUInteger n, MTLResourceOptions o) {
+  id<MTLBuffer> b = plain_new(self, op, n, o); if (!b || n < 1 << 20 || b.storageMode != MTLStorageModeShared) return b;
+  @autoreleasepool { std::lock_guard<std::mutex> k(big_mu); big[uintptr_t(b.contents)] = {b, size_t(n)}; } return b;   // .contents keeps the buffer alive until a pool is emptied, and MLX's own threads have none: without this one nothing was ever let go (tests/let_go_test.py)
+}
 static id<MTLBuffer> noted(uintptr_t p, size_t n) {
-  std::lock_guard<std::mutex> k(big_mu); auto i = big.upper_bound(p); if (i == big.begin()) return nil; i--; id<MTLBuffer> b = i->second.first; if (!b) { big.erase(i); return nil; } return uintptr_t(b.contents) == i->first && p + n <= i->first + i->second.second ? b : nil;
+  std::lock_guard<std::mutex> k(big_mu); auto i = big.upper_bound(p); if (i == big.begin()) return nil; i--; id<MTLBuffer> b = i->second.first; if (!b) { big.erase(i); return nil; } bool in; @autoreleasepool { in = uintptr_t(b.contents) == i->first && p + n <= i->first + i->second.second; } return in ? b : nil;
 }
 
 struct Core {

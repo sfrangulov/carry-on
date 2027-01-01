@@ -50,7 +50,9 @@ for line in r.stdout:
     if e["type"] == "message_update":
         s = (e.get("assistantMessageEvent") or {}).get("delta") or ""; said_now = doing.removeprefix("writing: ...") if doing.startswith("writing") else ""; doing = "writing: ..." + (said_now + (s if isinstance(s, str) else ""))[-700:]
     if e["type"] == "tool_execution_start": doing = f"running {e['toolName']} {json.dumps(e['args'], ensure_ascii=False)[:300]}"
-    if e["type"] == "tool_execution_end": bad += bool(e.get("isError")); last = now
+    if e["type"] == "tool_execution_end":
+        bad += bool(e.get("isError")); last = now
+        if e.get("isError"): print("   ! " + " ".join(c.get("text", "") for c in (e.get("result") or {}).get("content", []) if isinstance(c, dict)).strip().replace("\n", " / ")[-260:], flush=True)
     if e["type"] != "message_end" or e["message"]["role"] != "assistant": continue
     m = e["message"]; u = m["usage"]; turns += 1; wrote += u["output"]; thought += sum(len(c["thinking"]) for c in m["content"] if c["type"] == "thinking"); said = [f"{c['name']}({json.dumps(c['arguments'], ensure_ascii=False)[:90]})" if c["type"] == "toolCall" else c["text"].strip() for c in m["content"] if c["type"] in ("toolCall", "text")]
     print(f"{turns:2} | known {u['cacheRead']:6}, new {u['input']:5}, wrote {u['output']:4} in {now - last:4.1f} s | " + "; ".join(x for x in said if x) + (f" ! {m['errorMessage']}" if m.get("errorMessage") else ""), flush=True); last = now

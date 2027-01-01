@@ -2,7 +2,7 @@
 A better choice of the ends loses less for the same size and speed. How much less is estimated on numbers with the spread of the real ones, since the 16-bit originals are not here. CPU only."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 3)[0])
 import glob, os, numpy as np, carry
-rng = np.random.default_rng(0); fd = {l: os.open(f"{carry.HOME}/experts/{l:02d}.bin", os.O_RDONLY) for l in (0, 10, 20, 30, 39)}; at = np.cumsum([0, *carry.BYTES]); both = []; kinds = {}
+rng = np.random.default_rng(0); fd = {l: os.open(f"{carry.OURS}/experts/{l:02d}.bin", os.O_RDONLY) for l in (0, 10, 20, 30, 39)}; at = np.cumsum([0, *carry.BYTES]); both = []; kinds = {}
 for l, f in fd.items():
     for e in rng.integers(0, 256, 4):
         raw = os.pread(f, carry.EXPERT, int(e) * carry.EXPERT)

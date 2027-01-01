@@ -25,7 +25,7 @@ class Original:
     def drop(self, i): self.layers[i] = None
 class Mixed:
     """Common layers of the original, those named by `ours` taken from a pack instead (its codes unpacked to half precision, so only the numbers differ)."""
-    def __init__(self, lab, ours, name, home=carry.HOME):
+    def __init__(self, lab, ours, name, home=carry.OURS):
         self.o, self.ours, self.name, self.p = lab.o, ours, name, f"{home}/dense.safetensors"; self.lab = lab
     def put(self, prefix, module, short):
         self.o.take(prefix, module); w = mx.load(self.p); new = []
@@ -47,7 +47,7 @@ AT = np.cumsum([0, *carry.BYTES])
 def packed(path):
     """Codes, scales and biases of the 256 experts of a layer, as they lie on the disk."""
     raw = np.fromfile(path, np.uint8).reshape(carry.EXPERTS, carry.EXPERT); return [mx.array(np.ascontiguousarray(raw[:, AT[i]:AT[i + 1]]).view(np.uint32 if k == "weight" else np.uint16).reshape(carry.EXPERTS, *d)) for i, ((p, k), d) in enumerate(zip(carry.PARTS, carry.DIMS))]
-def pack_experts(l, home=carry.HOME):
+def pack_experts(l, home=carry.OURS):
     a = packed(f"{home}/experts/{l:02d}.bin"); out = [mx.dequantize(a[j], a[j + 1].view(mx.float16), a[j + 2].view(mx.float16), group_size=64, bits=4).astype(mx.float16) for j in (0, 3, 6)]; mx.eval(out); return out
 
 def glu(G, U, D, x): g = x @ G.T; return (mx.sigmoid(g.astype(mx.float32)).astype(mx.float16) * g * (x @ U.T)) @ D.T
