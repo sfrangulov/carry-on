@@ -69,7 +69,7 @@ Below, a *pass* is one computation of the model for a group of 1 to 8 tokens. A 
 
 ### 2.4. Processing of the prompt
 
-The prompt is processed by MLX with additional kernels. Layers are loaded from the SSD one after another while the previous layer is computed: first the experts chosen by the router, then the others in order of importance. Attention and recurrent layers work on 512 tokens at a time, experts on 2,048. In sparse attention every token refers to 512 blocks of 4 tokens. Eight heads with common keys and values are computed together. Texts longer than 8,192 tokens are processed in parts of that size.
+The prompt is processed by MLX with additional kernels. Layers are loaded from the SSD one after another while the previous layer is computed: first the experts chosen by the router, then the others in order of importance. Attention and recurrent layers work on 512 tokens at a time, experts on 2,048. The experts have a kernel of their own (`rows.py`): it takes 32 tokens of one expert at a time where MLX takes 16, reads them without copying and computes both input matrices of the expert together with the activation. The results are the same to the bit. In sparse attention every token refers to 512 blocks of 4 tokens. Eight heads with common keys and values are computed together. Texts longer than 8,192 tokens are processed in parts of that size. The rows of the n-gram table, 16 per token, are read by separate system calls in 32 threads: in a mapped file the threads wait for each other at every page.
 
 The state of a conversation is held in memory once and shared by MLX and the generating core. For long texts it is saved to disk, so only new text is processed when a conversation continues.
 
@@ -158,6 +158,8 @@ The values of Table 5 were obtained at different stages of development. They sho
 | 8 attention heads computed together | attention layer after 61,000 tokens | 76 ms | 15 ms |
 | One copy of the conversation state | memory at 61,000 tokens, 2 GB pool | 8.1 GB | 6.0 GB |
 | Processing in parts of 8,192 tokens | memory at 61,000 tokens | 8.9 GB | 6.8 GB |
+| Own kernels for the experts and for the mixing of the four streams in processing | 4,096 tokens of code, tokens per second | 547 | 580 |
+| Rows of the n-gram table read by `pread` in place of a mapped file | 2,048 tokens of a text not read before, tokens per second | 427 | 528 |
 | Of the index keys of single tokens only those of the unfinished block of 4 are kept | conversation state, bytes per token | 23,680 | 21,120 |
 
 Enlarging the pool from 4 to 8 GB reduces the number of misses about threefold. A 10 GB pool was slower than 8 GB because the operating system ran short of memory.
@@ -273,7 +275,7 @@ To leave memory for the context a server with an 8 GB pool reduces it as the con
 | The model checks and corrects its own code (`solve.py`) | HumanEval 154 in place of 152, the difference is not proven |
 | A smaller pool while the prompt is processed (`measure/long_read.py`) | 460 tokens per second in place of 330, but restoring the pool takes 5 s per turn |
 | A pool that grows automatically | macOS counts memory freed by compression as free. The engine took 11 GB and caused swapping |
-| Control code moved from Python to Rust | at most 2 of 29 ms per token were spent outside the GPU and the SSD, most of it was removed by other means |
+| Control code moved from Python to Rust | at most 2 of 29 ms per token were spent outside the GPU and the SSD, most of it was removed by other means. Now Python takes 0.5 of 35 ms per pass without proposals and 1.9 of 62 ms with them (`measure/outside.py`) |
 | The Neutrino-2 model (4.8 GB) as the agent | 5 of 5 runs succeeded in 87 s on average, but long lists repeat without end |
 
 ### 3.8. Change of topic
@@ -441,6 +443,8 @@ zsh tests/fetch_benches.sh                       # the public benchmarks at the 
 |---|---|
 | Comparison with other engines | `zsh versus/all.sh`: needs `llama-server` and `macmon` from Homebrew and the weights of the other engines, an hour or more |
 | Speed of Carry-on, some minutes | `.venv/bin/python versus/ours.py 4 200 ru,code,edit` |
+| Processing with our kernels and with MLX's, about a minute | `.venv/bin/python studies/read_kernels/whole.py` |
+| The n-gram table read through a mapped file and by `pread`, about a minute | `.venv/bin/python measure/table.py`, after `studies/weights/calib.py` |
 | Change of topic, about two minutes | `.venv/bin/python measure/topic_change.py 4` |
 | Spec-Bench | `.venv/bin/python versus/spec_bench.py exact 128 5 8` |
 | Quality on tasks | `zsh versus/night2.sh quality`, one to two hours; `zsh versus/night_fine.sh 1 8` waits for the night and gives way to whoever uses the server |
@@ -472,4 +476,4 @@ Every script says in its first lines what it asks and what its words mean. What 
 
 ## Appendix D. Contents of the repository
 
-`fetch.py` the parts from the network; `carry.py` weights, pool, reading, writing loop; `look.py` sparse attention for reading; `core/` and `core.py` the Metal core; `talk.py` chat template, saved states, tools; `serve.py` chat and server; `solve.py` the model checks its own code. `tests/` exactness, quality, server; `measure/` speed and energy; `versus/` other engines and Spec-Bench (`versus/all.sh`, `versus/night.sh`); `studies/` experiments of the way here, some need older commits; `results/` what came out. `SOURCES.md`: what is not ours and on what terms. `LICENSE`: MIT, for our own code.
+`fetch.py` the parts from the network; `carry.py` weights, pool, reading, writing loop; `look.py` sparse attention and `rows.py` experts for reading; `core/` and `core.py` the Metal core; `talk.py` chat template, saved states, tools; `serve.py` chat and server; `solve.py` the model checks its own code. `tests/` exactness, quality, server; `measure/` speed and energy; `versus/` other engines and Spec-Bench (`versus/all.sh`, `versus/night.sh`); `studies/` experiments of the way here, some need older commits; `results/` what came out. `SOURCES.md`: what is not ours and on what terms. `LICENSE`: MIT, for our own code.

@@ -16,6 +16,7 @@ from mlx_vlm.models.qwen4_exp.language import LanguageModel, QSAKVCache, Qwen4Ex
 from mlx_vlm.models.qwen4_moe.config import TextConfig
 from mlx_vlm.models.switch_layers import QuantizedSwitchLinear, SwitchGLU
 from look import best, look
+import rows
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser(os.environ.get("PACK", "~/.cache/carry-on/qwen4-35b-a3b-4bit-fine"))   # scales and biases in float16: an M2 has no bfloat16 in hardware
@@ -84,11 +85,17 @@ def pack_fine(old, finer, out=HOME):
 class Table(ple_storage.QuantizedMMapNGramEmbedding):
     """The n-gram table (11.5 GB) stays on the SSD; the rows of a whole text are fetched at once by many threads."""
     threads = cf.ThreadPoolExecutor(32)
-    def __init__(self, path, **kw): super().__init__(path, **kw); self._interleaved._mmap.madvise(mmap.MADV_RANDOM)
+    def __init__(self, path, **kw): super().__init__(path, **kw); self._interleaved._mmap.madvise(mmap.MADV_RANDOM); self.file = os.open(self._interleaved.filename, os.O_RDONLY)
     def __call__(self, ids): return super().__call__(ids).astype(mx.float16)
     def _read_rows(self, ids):
-        ids = np.asarray(ids, np.int64); parts = np.array_split(ids, min(256, max(1, len(ids) // 16))) if len(ids) > 64 else np.array_split(ids, min(16, len(ids)))
-        raw = np.concatenate(list(self.threads.map(lambda p: self._interleaved[p], parts))); w = self._packed_bytes
+        """A few rows through the mapped file. Many: each once, by pread, 2 to 3 times as quick, since 32 threads that fault pages into one mapping wait for each other (measure/table.py)."""
+        ids = np.asarray(ids, np.int64); w, wide = self._packed_bytes, self._interleaved.shape[1]
+        if len(ids) <= 64: raw = np.concatenate(list(self.threads.map(lambda p: self._interleaved[p], np.array_split(ids, min(16, len(ids))))))
+        else:
+            rows, back = np.unique(ids, return_inverse=True); raw = np.empty((len(rows), wide), np.uint8)
+            def some(part):
+                for j in part: raw[j] = np.frombuffer(os.pread(self.file, wide, int(rows[j]) * wide), np.uint8)
+            list(self.threads.map(some, np.array_split(np.arange(len(rows)), min(256, max(1, len(rows) // 16))))); raw = raw[back]
         return raw[:, :w].copy().view(np.uint32), raw[:, w:w + 4].copy().view(np.uint16), raw[:, w + 4:w + 8].copy().view(np.uint16)
 ple_storage.QuantizedMMapNGramEmbedding = Table
 
@@ -99,6 +106,9 @@ def attention(q, k, v, *blocks, scale, block_size, causal, mask_factory, theirs=
     if causal and q.shape[-2] > BLOCK and q.dtype == mx.float16 and q.shape[0] == 1: return look(q, k, v, *blocks, scale)
     return theirs(q, k, v, *blocks, scale=scale, block_size=block_size, causal=causal, mask_factory=mask_factory, **how)
 language.dispatch_qsa_attention = attention
+def pointwise(streams, size, theirs=language._qwen4_hyper_pointwise):
+    act, mix, gate = theirs(streams, size); return act, lambda up, x: rows.mix(up, x) if x.dtype == up.dtype == mx.float16 and x.shape[0] == 1 and x.shape[2:] == (8192,) else mix(up, x), gate
+language._qwen4_hyper_pointwise = pointwise
 
 class Memory(QSAKVCache):
     """What an attention layer keeps of a talk, once, in one place: MLX adds to it while it reads, the Metal core while it writes, bookmarks lean on it.
@@ -275,7 +285,7 @@ class Switch(nn.Module):
     """Stands where the 256 experts of a layer were."""
     def __init__(self, pool, layer): super().__init__(); self._pool, self._layer, self._seen, self._last = pool, layer, None, True   # _seen: the choices of the router while a long text is read
     def __call__(self, x, indices, *a, **k):
-        if self._seen is not None: self._seen.append(indices); return self._pool.ask(self._layer, indices, self._last)(x, indices, *a, **k)
+        if self._seen is not None: self._seen.append(indices); belt = self._pool.ask(self._layer, indices, self._last); return rows.experts(x, indices, belt) if x.dtype == mx.float16 else belt(x, indices, *a, **k)
         return self._pool.all(x, mx.array(self._pool.need(self._layer, np.array(indices))), *a, **k)
 
 # ---------------------------------------------------------------- the engine
