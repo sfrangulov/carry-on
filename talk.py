@@ -94,7 +94,7 @@ class Talk:
         if best and len(best.ids) >= n: path = None
         if path:
             T, meta = mx.load(path, return_metadata=True)
-            if meta.get("model") == self.e.model_path:
+            if meta.get("model") == self.e.model_path and all(f"{i}.4" in T and T[f"{i}.4"].shape[2] == n // 4 for i in range(3, carry.LAYERS, 4)):
                 plain = json.loads(meta["plain"]); state = self.e.fresh(); os.utime(path)
                 for i, c in enumerate(state):
                     v = [T.pop(f"{i}.{j}", plain.get(f"{i}.{j}")) for j in range(len(c.cache) if isinstance(c, ArraysCache) else 6)]

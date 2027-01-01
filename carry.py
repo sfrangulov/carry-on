@@ -102,44 +102,46 @@ language.dispatch_qsa_attention = attention
 
 class Memory(QSAKVCache):
     """What an attention layer keeps of a talk, once, in one place: MLX adds to it while it reads, the Metal core while it writes, bookmarks lean on it.
-    This object is only a length over that place, so its copy is a bookmark. Who goes on from the end adds there; who goes on from the middle gets a place of their own."""
+    This object is only a length over that place, so its copy is a bookmark. Who goes on from the end adds there; who goes on from the middle gets a place of their own.
+    Four tokens share one index key, the mean of their own ones. Those are not kept: only the rows of the last, unfinished block (rest, 0 to 3 of them), and they go with this object."""
     SPARE, index_block_ratio = 4096, 4
-    def __init__(self): self.offset, self.place = 0, None
+    def __init__(self): self.offset, self.place, self.rest = 0, None, None
     keys, values = property(lambda s: s.place and s.place.k), property(lambda s: s.place and s.place.v)
-    index_keys, arrays = property(lambda s: s.place and s.place.ik[:, :s.offset]), property(lambda s: [s.place.k, s.place.v, s.place.ik, s.place.bk] if s.place else [])
+    arrays = property(lambda s: [s.place.k, s.place.v, s.place.bk] if s.place else [])
     def room(self, more, kind=mx.float16):
         """Space for `more` tokens after mine; one layer at a time, so that a growing talk never lies twice."""
         p, n = self.place, self.offset; mine = p is not None and p.end == n
         if mine and n + more <= p.size: return
-        size = -(-(n + more) // self.SPARE) * self.SPARE; new = [mx.zeros(s, p.k.dtype if p else kind) for s in ((1, 2, size, 256), (1, 2, size, 256), (1, size, 128), (1, 1, size // 4, 128))]
-        if n: new = [mx.slice_update(x, old[..., :m, :], mx.array([0]), axes=(-2,)) for x, old, m in zip(new, self.arrays, (n, n, n, n // 4))]
-        mx.eval(new); mine or setattr(self, "place", p := types.SimpleNamespace(end=n, blocks=min(p.blocks, n // 4) if p else 0)); p.k, p.v, p.ik, p.bk = new; p.size = size; del new
+        size = -(-(n + more) // self.SPARE) * self.SPARE; new = [mx.zeros(s, p.k.dtype if p else kind) for s in ((1, 2, size, 256), (1, 2, size, 256), (1, 1, size // 4, 128))]
+        if n: new = [mx.slice_update(x, old[..., :m, :], mx.array([0]), axes=(-2,)) for x, old, m in zip(new, self.arrays, (n, n, n // 4))]
+        mx.eval(new); mine or setattr(self, "place", p := types.SimpleNamespace(end=n)); p.k, p.v, p.bk = new; p.size = size; del new
         mx.clear_cache()
-    def at(self, n): self.offset = self.place.end = n; self.place.blocks = n // 4   # the core has written so far
-    def update_indexer(self, keys, position_ids):
-        n, T = self.offset, keys.shape[1]; self.room(T, keys.dtype); p = self.place; p.blocks = min(p.blocks, n // 4); p.ik[:, n:n + T] = keys; p.end = n + T; return p.ik[:, :n + T], mx.broadcast_to(mx.arange(n + T, dtype=mx.int32), (*position_ids.shape[:-1], n + T))
+    def at(self, n, rest): self.offset = self.place.end = n; self.rest = rest   # the core has written so far
+    def index(self, indexer, raw):
+        """The own index keys of new tokens: every block that is whole now gets its one key. Returns those of all whole blocks."""
+        n, T = self.offset, raw.shape[1]; self.room(T, raw.dtype); p = self.place; f, m = n // 4, (n + T) // 4; raw = raw if self.rest is None else mx.concatenate([self.rest, raw], axis=1); p.end = n + T
+        if m > f: p.bk[:, :, f:m] = indexer._apply_rope(indexer.k_layernorm(raw[:, :4 * (m - f)].reshape(1, m - f, 4, 128).astype(mx.float32).mean(2).astype(p.bk.dtype))[:, None], 4 * mx.arange(f, m, dtype=mx.int32)[None])
+        self.rest = mx.contiguous(raw[:, 4 * (m - f):]) if (n + T) % 4 else None; return p.bk[:, :, :m]
     def update_and_fetch(self, k, v): n, p = self.offset, self.place; self.offset = m = p.end; p.k[..., n:m, :] = k; p.v[..., n:m, :] = v; return p.k[..., :m, :], p.v[..., :m, :]
-    def summed(self, indexer, m):
-        """One key for every 4 tokens, the first m of them; only new ones are computed."""
-        p = self.place; f = p.blocks
-        if m > f: p.bk[:, :, f:m] = indexer._apply_rope(indexer.k_layernorm(p.ik[:, 4 * f:4 * m].reshape(1, m - f, 4, 128).astype(mx.float32).mean(2).astype(p.ik.dtype))[:, None], 4 * mx.arange(f, m, dtype=mx.int32)[None]); p.blocks = m
-        return p.bk[:, :, :m]
     @property
-    def index_block_keys(self): m = min(self.place.blocks, self.offset // 4) if self.place else 0; return self.place.bk[:, :, :m] if m else None
-    @index_block_keys.setter
-    def index_block_keys(self, k): p = self.place; f, m = p.blocks, k.shape[2]; p.bk[:, :, f:m] = k[:, :, f:]; p.blocks = m
-    @property
-    def state(self): n = self.offset; return (self.keys[..., :n, :], self.values[..., :n, :], self.index_keys, mx.arange(n)[None], self.index_block_keys, 4) if self.place else (None,) * 6
+    def state(self): n = self.offset; return (self.keys[..., :n, :], self.values[..., :n, :], self.rest, mx.arange(n)[None], self.place.bk[:, :, :n // 4] if n > 3 else None, 4) if self.place else (None,) * 6
     @state.setter
-    def state(self, new): k, v, ik, _, bk, _ = new; n = self.offset = k.shape[2]; self.place = types.SimpleNamespace(k=k, v=v, ik=ik, bk=mx.zeros((1, 1, 0, 128), ik.dtype) if bk is None else bk, end=n, size=n, blocks=0 if bk is None else bk.shape[2])
+    def state(self, new):
+        """Files written before 2027 hold the own index keys of all tokens: the last ones are taken."""
+        k, v, raw, _, bk, _ = new; n = self.offset = k.shape[2]; self.rest = mx.contiguous(raw[:, raw.shape[1] - n % 4:]) if n % 4 else None; self.place = types.SimpleNamespace(k=k, v=v, bk=mx.zeros((1, 1, 0, 128), k.dtype) if bk is None else bk, end=n, size=n)
+        if self.place.bk.shape[2] != n // 4: raise ValueError("a state without all its index keys")
+        if n % 4: mx.eval(self.rest)
 
 def select(self, qk, cache, position_ids, theirs=language.Qwen4ExpQSAIndexer.select_from_projected):
     """Which blocks each token looks at: the model's own steps, but the best 512 are picked by a kernel of ours in place of sorting all."""
     B, T, _ = qk.shape
-    if B != 1 or T <= BLOCK or cache is None or qk.dtype != mx.float16 or cache.offset + T <= DENSE: return theirs(self, qk, cache, position_ids)
-    ends = cache.offset + mx.arange(T, dtype=mx.int32) + 1; position_ids = self._default_position_ids(1, cache.offset, T) if position_ids is None else position_ids
-    qk = qk.reshape(1, T, 5, 128); q = self._apply_rope(self.q_layernorm(qk[:, :, :4]).transpose(0, 2, 1, 3), position_ids); raw, _ = cache.update_indexer(qk[:, :, 4], position_ids); k = cache.summed(self, raw.shape[1] // 4); score = mx.maximum(q.astype(mx.float32) @ k.astype(mx.float32).swapaxes(-1, -2), 0).sum(1)
-    return types.SimpleNamespace(selected_blocks=best(score[0], ends)[None], query_ends=ends[None], complete_counts=ends[None] // 4, left_padding=mx.zeros((1,), mx.int32), key_len=raw.shape[1], zero_padding=True)
+    if not isinstance(cache, Memory): return theirs(self, qk, cache, position_ids)
+    n = cache.offset; k = cache.index(self, qk[..., 512:])
+    if T <= BLOCK or qk.dtype != mx.float16 or n + T <= DENSE:   # of the own keys theirs wants to know only how many there are: all blocks have theirs already
+        return theirs(self, qk, types.SimpleNamespace(offset=n, index_block_keys=k, index_block_ratio=4, update_indexer=lambda raw, at: (mx.broadcast_to(mx.zeros((1, 1, 1), raw.dtype), (1, n + T, 128)), at)), position_ids)
+    ends = n + mx.arange(T, dtype=mx.int32) + 1; position_ids = self._default_position_ids(1, n, T) if position_ids is None else position_ids
+    qk = qk.reshape(1, T, 5, 128); q = self._apply_rope(self.q_layernorm(qk[:, :, :4]).transpose(0, 2, 1, 3), position_ids); score = mx.maximum(q.astype(mx.float32) @ k.astype(mx.float32).swapaxes(-1, -2), 0).sum(1)
+    return types.SimpleNamespace(selected_blocks=best(score[0], ends)[None], query_ends=ends[None], complete_counts=ends[None] // 4, left_padding=mx.zeros((1,), mx.int32), key_len=n + T, zero_padding=True)
 language.Qwen4ExpQSAIndexer.select_from_projected = select
 
 class Rows(nn.Module):
@@ -363,7 +365,7 @@ class Engine:
         for l in self.layers: l.mlp.switch_mlp._seen = None
         if belt: pool.start()
         for i, (l, c) in enumerate(zip(self.layers, state)):
-            sw = l.mlp.switch_mlp; l.is_linear or c.room(T); keeps = lambda: c.state if l.is_linear else c.arrays
+            sw = l.mlp.switch_mlp; l.is_linear or c.room(T); keeps = lambda: c.state if l.is_linear else c.arrays + [c.rest] * (c.rest is not None)
             if belt: pool.go_on(i); sw._seen = []
             out = []
             for a in range(0, T, STEP):   # the first half of the layer: recurrence or attention

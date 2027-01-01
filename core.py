@@ -52,12 +52,16 @@ class Core:
                 if i == 1: self.view("ple", (9, 8192))[:] = half(c[2])[0]
         self.keep = 0
     def lend(self, room):
-        """The core gets the memory of the attention layers, with space for `room` tokens. Until it is back nobody else adds there: who tries gets a copy."""
-        self.lent = []
+        """The core gets the memory of the attention layers, with space for `room` tokens. Until it is back nobody else adds there: who tries gets a copy.
+        The own index keys of the unfinished block go into the core's ring of 64 rows."""
+        self.lent, at = [], self.unfinished()
         for i, c in enumerate(self.state):
-            if i % 4 == 3: c.room(room); c.summed(self.e.layers[i].self_attn.indexer, self.length // 4); mx.eval(c.arrays); self.cap = c.place.size; self.l.core_lend(self.c, i, *(ptr(np.array(x.view(mx.uint16), copy=False)) for x in c.arrays), C.c_size_t(self.cap)); c.place.end = None; self.lent.append((c, c.place))
+            if i % 4 == 3: c.room(room); mx.eval(c.arrays); self.cap = c.place.size; self.l.core_lend(self.c, i, *(ptr(np.array(x.view(mx.uint16), copy=False)) for x in c.arrays), C.c_size_t(self.cap)); c.place.end = None; self.lent.append((c, c.place, ring := self.view("IK", (64, 128), i=i)))
+            if i % 4 == 3 and len(at): ring[at] = half(c.rest)[0]
+    def unfinished(self): n = self.length; return np.arange(n - n % 4, n) % 64
     def back(self):
-        for c, p in self.lent: c.place = p; c.at(self.length)
+        at = self.unfinished()
+        for c, p, ring in self.lent: c.place = p; c.at(self.length, mx.array(ring[at]).view(mx.float16)[None] if len(at) else None)
         self.lent = []
     def step(self, ids, keep=None):
         """One pass; keep: how many tokens of the pass before stay."""

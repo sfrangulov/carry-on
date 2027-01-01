@@ -7,10 +7,11 @@ from transformers import AutoTokenizer
 LONG = int(sys.argv[1]) if len(sys.argv) > 1 else 20000; LIB = ctypes.CDLL(None)
 def used(): a = (ctypes.c_uint64 * 40)(); LIB.proc_pid_rusage(os.getpid(), 4, a); return a[9] / 1e9, a[35] / 1e9   # what the process holds now, and the most since clear()
 def clear(): LIB.proc_reset_footprint_interval(os.getpid())
+def tail(raw, n): return raw[:, raw.shape[1] - n:] if n and raw is not None else None   # of the raw index keys only those of the unfinished block of 4 tokens count
 def mark(state):
     h = hashlib.sha256()
     for c in state:
-        s = c.cache if isinstance(c, carry.ArraysCache) else (*c.state[:3], c.state[4])
+        s = c.cache if isinstance(c, carry.ArraysCache) else (*c.state[:2], tail(c.state[2], c.offset % 4), c.state[4])
         for x in s:
             if isinstance(x, mx.array): h.update(np.array(mx.contiguous(x.view(mx.uint16) if x.dtype == mx.float16 else x)).tobytes()); mx.clear_cache()
     return h.hexdigest()[:12]

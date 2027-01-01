@@ -19,7 +19,7 @@ for f in os.listdir(talk.STATES): os.remove(f"{talk.STATES}/{f}")
 def apart(state):   # a bookmark with a memory of its own
     out = shared(state)
     for c in out[3::4]:
-        if c.place: c.place = types.SimpleNamespace(**{**vars(c.place), **{k: mx.array(getattr(c.place, k)) + 0 for k in ("k", "v", "ik", "bk")}}); mx.eval(c.arrays)
+        if c.place: c.place = types.SimpleNamespace(**{**vars(c.place), **{k: mx.array(getattr(c.place, k)) + 0 for k in ("k", "v", "bk")}}); mx.eval(c.arrays)
     return out
 def again(i): n = steps.pop(0)[1]; k = next((k for k in t.kept if k.ids == i[:n]), None) if n else None; assert k or not n; return (list(k.ids), apart(k.state)) if n else ([], t.e.fresh())   # the same bookmark and the same cuts as before, so that the rounding is the same
 shared, talk.copied, talk.Saved.lean, t.thin, t.save, t.kept, t.recall, t.parts = talk.copied, apart, lambda *a: None, lambda: None, False, [], again, lambda *a: steps.pop(0)[1]; say(first)

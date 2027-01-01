@@ -158,6 +158,7 @@ The values of Table 5 were obtained at different stages of development. They sho
 | 8 attention heads computed together | attention layer after 61,000 tokens | 76 ms | 15 ms |
 | One copy of the conversation state | memory at 61,000 tokens, 2 GB pool | 8.1 GB | 6.0 GB |
 | Processing in parts of 8,192 tokens | memory at 61,000 tokens | 8.9 GB | 6.8 GB |
+| Of the index keys of single tokens only those of the unfinished block of 4 are kept | conversation state, bytes per token | 23,680 | 21,120 |
 
 Enlarging the pool from 4 to 8 GB reduces the number of misses about threefold. A 10 GB pool was slower than 8 GB because the operating system ran short of memory.
 

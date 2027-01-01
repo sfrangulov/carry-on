@@ -17,7 +17,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 typedef std::string str; typedef uint16_t u16;
-enum { LAYERS = 40, EXPERTS = 256, D = 2048, H = 8192, TM = 8, RING = 40, BUDGET = 512, DEEP = 4, ARGS = 48, LIST = 64 * 8, SHARES = 64 * 8 * 4, AWAKE = 3 }; const uint32_t NOBODY = 0xffffffff;
+enum { LAYERS = 40, EXPERTS = 256, D = 2048, H = 8192, TM = 8, RING = 40, BUDGET = 512, DEEP = 4, ARGS = 48, LIST = 64 * 8, SHARES = 64 * 8 * 4, AWAKE = 3, OPEN = 64 }; const uint32_t NOBODY = 0xffffffff;
 struct Arg { id<MTLBuffer> b; size_t o; Arg at(size_t n) const { return {b, o + n}; } char* p() const { return (char*)b.contents + o; } };
 struct Mat { Arg w, s, b; int K, N, bits; };
 struct Pass { uint32_t T, L, prev, cap, b0, peek, ring, pring; };
@@ -304,10 +304,10 @@ mul(l.sdown, w.a1, one, T); bind({pool[6], pool[7], pool[8], w.a, todo, w.said})
     }
   }
   // What attention keeps of the talk lies in MLX's memory, with room for `size` tokens; it is lent for one answer
-  void lend(Layer& l, void* K, void* V, void* IK, void* BK, size_t size) {
-    give_back(l); l.K = wrap(K, size * 1024); l.V = wrap(V, size * 1024); l.IK = wrap(IK, size * 256); l.BK = wrap(BK, size * 64); if (size != cap) { leave(score); score = make(size * TM); cap = size; }
+  void lend(Layer& l, void* K, void* V, void* BK, size_t size) {
+    give_back(l); l.K = wrap(K, size * 1024); l.V = wrap(V, size * 1024); l.BK = wrap(BK, size * 64); if (size != cap) { leave(score); score = make(size * TM); cap = size; }
   }
-  void give_back(Layer& l) { ready.cb = nil; for (Arg* a : {&l.K, &l.V, &l.IK, &l.BK}) { leave(*a); *a = {}; } }
+  void give_back(Layer& l) { ready.cb = nil; for (Arg* a : {&l.K, &l.V, &l.BK}) { leave(*a); *a = {}; } }
 };
 
 extern "C" {
@@ -345,7 +345,7 @@ int core_ready(Core* c) {
       if (l.lin) {
         str r = p + "linear_attn."; l.qkv = mat(r + "in_proj_qkv", D, H); l.z = mat(r + "in_proj_z", D, 4096); l.beta = mat(r + "in_proj_b", D, 32); l.alpha = mat(r + "in_proj_a", D, 32); l.out = mat(r + "out_proj", 4096, D); l.A = arg(r + "A_log"); l.dt = arg(r + "dt_bias"); l.conv = arg(r + "conv1d.weight"); l.rnorm = arg(r + "norm.weight");
         l.S = c->make(32 * 128 * 128 * 4); l.hist = c->make(size_t(RING) * H * 2); for (int k = 0; k < 2; k++) { l.y2[k] = c->make(TM * H * 2); l.a2[k] = c->make(TM * 64); l.b2[k] = c->make(TM * 64); }
-      } else { str r = p + "self_attn."; l.q = mat(r + "q_proj", D, H); l.k = mat(r + "k_proj", D, 512); l.v = mat(r + "v_proj", D, 512); l.o = mat(r + "o_proj", 4096, D); l.ix = mat(r + "indexer.index_qk_proj", D, 640); l.qn = arg(r + "q_norm.weight"); l.kn = arg(r + "k_norm.weight"); l.iqn = arg(r + "indexer.q_layernorm.weight"); l.ikn = arg(r + "indexer.k_layernorm.weight"); }
+      } else { str r = p + "self_attn."; l.q = mat(r + "q_proj", D, H); l.k = mat(r + "k_proj", D, 512); l.v = mat(r + "v_proj", D, 512); l.o = mat(r + "o_proj", 4096, D); l.ix = mat(r + "indexer.index_qk_proj", D, 640); l.qn = arg(r + "q_norm.weight"); l.kn = arg(r + "k_norm.weight"); l.iqn = arg(r + "indexer.q_layernorm.weight"); l.ikn = arg(r + "indexer.k_layernorm.weight"); l.IK = c->make(OPEN * 256); }
     }
     c->mixer = hc("model.hyper_connection_mixer", false); c->head = mat("lm_head", D, 248320); str p = "model.layers.1.ple."; c->pkey = mat(p + "key_proj", D, H); c->pval = mat(p + "value_proj", D, D); c->pconv = arg(p + "conv1d.weight"); c->pnk = arg(p + "norm_key.weight"); c->pnq = arg(p + "norm_query.weight"); c->pnc = arg(p + "norm_conv.weight");
     if (c->weights.count("mtp.map")) {
@@ -353,7 +353,7 @@ int core_ready(Core* c) {
       l.gate = mat(p + "mlp.gate", D, EXPERTS); l.sgate = mat(p + "mlp.shared_expert_gate", D, 1); l.sg = mat(p + "mlp.shared_expert.gate_proj", D, 512); l.sup = mat(p + "mlp.shared_expert.up_proj", D, 512); l.sdown = mat(p + "mlp.shared_expert.down_proj", 512, D);
       l.q = mat(r + "q_proj", D, H); l.k = mat(r + "k_proj", D, 512); l.v = mat(r + "v_proj", D, 512); l.o = mat(r + "o_proj", 4096, D); l.ix = mat(r + "indexer.index_qk_proj", D, 640); l.qn = arg(r + "q_norm.weight"); l.kn = arg(r + "k_norm.weight"); l.iqn = arg(r + "indexer.q_layernorm.weight"); l.ikn = arg(r + "indexer.k_layernorm.weight");
       int k = 0; for (const char* q : {"gate_proj", "up_proj", "down_proj"}) for (const char* t : {".weight", ".scales", ".biases"}) g.pool[k++] = arg(str("mtp.pool.") + q + t);
-      l.K = c->make(size_t(g.cap) * 1024); l.V = c->make(size_t(g.cap) * 1024); l.IK = c->make(size_t(g.cap) * 256); l.BK = c->make(size_t(g.cap) * 64); g.emb = c->make(TM * D * 2); g.four = c->make(TM * H * 2); g.hid = c->make(D * 2); g.logits = c->make(248320 * 2); g.words = mat("mtp.words", D, int(g.name.size())); g.slots = c->make(LIST); g.share = c->make(SHARES); g.w = {c->make(TM * H * 2), c->make(TM * D * 2), c->make(TM * 8), c->make(TM * EXPERTS * 2)};
+      l.K = c->make(size_t(g.cap) * 1024); l.V = c->make(size_t(g.cap) * 1024); l.IK = c->make(OPEN * 256); l.BK = c->make(size_t(g.cap) * 64); g.emb = c->make(TM * D * 2); g.four = c->make(TM * H * 2); g.hid = c->make(D * 2); g.logits = c->make(248320 * 2); g.words = mat("mtp.words", D, int(g.name.size())); g.slots = c->make(LIST); g.share = c->make(SHARES); g.w = {c->make(TM * H * 2), c->make(TM * D * 2), c->make(TM * 8), c->make(TM * EXPERTS * 2)};
     }
     c->passes = c->make(8 * 256); c->ftable = c->make(4); size_t R = TM * 2; c->raw = c->make(R * H); c->n = c->make(R * H); c->d = c->make(R * 256); c->h = c->make(R * H); c->inj = c->make(R * 4); c->x = c->make(R * D); c->branch = c->make(R * D); c->rl = c->make(R * EXPERTS); c->a = c->make(R * 64 * 512); c->said = c->make(TM * 64 * 2048 * 4); c->one = c->make(R * D); c->a1 = c->make(R * 512); c->sgv = c->make(R);
     c->z = c->make(R * 4096); c->bigq = c->make(R * H); c->attz = c->make(R * 4096); c->IQ = c->make(R * 512); c->list = c->make(TM * BUDGET * 4); c->atto = c->make(R * 4096); c->hidden = c->make(R * D); c->logits = c->make(R * 248320); c->key = c->make(R * H); c->val = c->make(R * D); c->ngram = c->make(R * D); c->gv = c->make(R * H); c->phist = c->make(size_t(RING) * H * 2);
@@ -377,7 +377,7 @@ void* core_part(Core* c, const char* what, int i) {
   else if (w == "logits") a = c->logits; else if (w == "guess") a = c->g.logits; else if (w == "hidden") a = c->hidden; else if (w == "h") a = c->h; else if (w == "x") a = c->x; else if (w == "branch") a = c->branch; else if (w == "slots") a = c->slots; else if (w == "orouter") a = c->orouter; else if (w == "share") a = c->share; else return nullptr; return a.p();
 }
 void core_begin(Core* c, int length, const int64_t* before) { @autoreleasepool { c->ready.cb = nil; c->last_ids.clear(); c->before[0] = before[0]; c->before[1] = before[1]; c->L = length; c->kept = 0; c->ring = 3; c->pring = 9; } }
-void core_lend(Core* c, int i, void* K, void* V, void* IK, void* BK, size_t size) { @autoreleasepool { c->lend(c->layer[i], K, V, IK, BK, size); } }
+void core_lend(Core* c, int i, void* K, void* V, void* BK, size_t size) { @autoreleasepool { c->lend(c->layer[i], K, V, BK, size); } }
 void core_return(Core* c) { @autoreleasepool { for (auto& l : c->layer) if (!l.lin) c->give_back(l); [c->home commit]; } }
 int core_flush(Core* c, int keep) { return c->flush(keep); }
 int core_step(Core* c, const int* ids, int T, int keep) { return c->step(ids, T, keep); }

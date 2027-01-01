@@ -113,13 +113,13 @@ kernel void rec_out(device bf* y [[buffer(0)]], device const bf* z [[buffer(1)]]
 // ---- attention
 inline float freq(uint i) { return pow(1e7f, -float(i) / 32.0f); }
 inline void turn(threadgroup float* a, uint i, uint pos) { float th = float(pos) * freq(i), c = cos(th), s = sin(th), u = a[i], v = a[i + 32]; a[i] = u * c - v * s; a[i + 32] = v * c + u * s; }
-// groups 0-15: q heads; 16, 17: k heads into the cache; 18, 19: v heads; 20-23: index queries; 24: raw index key
+// groups 0-15: q heads; 16, 17: k heads into the cache; 18, 19: v heads; 20-23: index queries; 24: the token's own index key, into a ring of 64 rows: it is needed until its block of 4 is whole
 kernel void att_prep(device const bf* q [[buffer(0)]], device const bf* k [[buffer(1)]], device const bf* v [[buffer(2)]], device const bf* ix [[buffer(3)]], device const bf* qw [[buffer(4)]], device const bf* kw [[buffer(5)]],
                      device const bf* iw [[buffer(6)]], device bf* Q [[buffer(7)]], device bf* K [[buffer(8)]], device bf* V [[buffer(9)]], device bf* IQ [[buffer(10)]], device bf* IK [[buffer(11)]], constant Pass& P [[buffer(12)]],
                      uint2 g [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]]) {
   threadgroup float a[256]; uint t = g.y, h = g.x, pos = P.L + t, D = h < 20 ? 256 : 128, n = D / 32;
   device const bf* in = h < 16 ? q + t * 8192 + h * 512 : h < 18 ? k + t * 512 + (h - 16) * 256 : h < 20 ? v + t * 512 + (h - 18) * 256 : ix + t * 640 + (h - 20) * 128;
-  device bf* out = h < 16 ? Q + (t * 16 + h) * 256 : h < 18 ? K + ((h - 16) * P.cap + pos) * 256 : h < 20 ? V + ((h - 18) * P.cap + pos) * 256 : h < 24 ? IQ + (t * 4 + h - 20) * 128 : IK + pos * 128;
+  device bf* out = h < 16 ? Q + (t * 16 + h) * 256 : h < 18 ? K + ((h - 16) * P.cap + pos) * 256 : h < 20 ? V + ((h - 18) * P.cap + pos) * 256 : h < 24 ? IQ + (t * 4 + h - 20) * 128 : IK + pos % 64 * 128;
   if ((h >= 18 && h < 20) || h == 24) { for (uint i = l; i < D; i += 32) out[i] = in[i]; return; }
   device const bf* w = h < 16 ? qw : h < 18 ? kw : iw; float e = 0; for (uint i = 0; i < n; i++) { float x = in[l * n + i]; e += x * x; } float r = rsqrt(simd_sum(e) / D + EPS);
   for (uint i = l; i < D; i += 32) a[i] = float(bf(float(in[i]) * r * (1 + float(w[i])))); threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -127,7 +127,7 @@ kernel void att_prep(device const bf* q [[buffer(0)]], device const bf* k [[buff
 }
 // one key for every 4 tokens
 kernel void att_blocks(device const bf* IK [[buffer(0)]], device const bf* w [[buffer(1)]], device bf* BK [[buffer(2)]], constant Pass& P [[buffer(3)]], uint g [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]]) {
-  threadgroup float a[128]; uint b = P.b0 + g; if (b >= (P.L + P.T) / 4) return; device const bf* p = IK + b * 512; float e = 0;
+  threadgroup float a[128]; uint b = P.b0 + g; if (b >= (P.L + P.T) / 4) return; device const bf* p = IK + b % 16 * 512; float e = 0;
   for (uint i = l; i < 128; i += 32) { a[i] = float(bf((float(p[i]) + float(p[i + 128]) + float(p[i + 256]) + float(p[i + 384])) * 0.25f)); e += a[i] * a[i]; }
   float r = rsqrt(simd_sum(e) / 128 + EPS); for (uint i = l; i < 128; i += 32) a[i] = float(bf(a[i] * r * (1 + float(w[i])))); threadgroup_barrier(mem_flags::mem_threadgroup);
   turn(a, l, b * 4); threadgroup_barrier(mem_flags::mem_threadgroup); for (uint i = l; i < 128; i += 32) BK[b * 128 + i] = bf(a[i]);
