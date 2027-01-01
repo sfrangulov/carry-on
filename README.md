@@ -262,10 +262,11 @@ To leave memory for the context a server with an 8 GB pool reduces it as the con
 | Two layers computed in advance in place of one | 1–2% faster, 7–9% more energy |
 | A missing expert replaced by a similar one or by its simplified copy (`tests/home_test.py`, `studies/portrait.py`) | 1.3 to 1.6 times faster, but no closer to the exact answer than skipping the expert |
 | Threshold of 0.2 in place of 0.09 in the approximate mode | 54 tokens per second, visible changes in Russian answers |
-| Neural Engine (`studies/ane`) | takes weights of 16 bits and of 8 bits with one scale per row, hands 4 bits in blocks over to the CPU. Not used: 8 bits would need about 1 GB more during processing and change the results. By calculation prompt processing would become at most 1.3 times faster, not tried in the engine |
+| Neural Engine (`studies/ane`) | takes weights of 16 bits and of 8 bits with one scale per row, hands 4 bits in blocks over to the CPU. With 8 bits it works beside the GPU without slowing it down. Not used: prompt processing would become at most 1.2 times faster (measured with the results handed over ready), for 0.75 GB more memory and slightly different results |
 | Products over more rows at once, half-precision registers, fewer barriers | no gain, short passes are bound by memory bandwidth |
 | Weights unpacked to 16 bits for processing the prompt | products 5–15% faster for four times the memory |
 | An expert read in parts | the reading time stays at 0.5 ms |
+| The first two layers brought from the SSD while the agent's command still runs (`studies/early`) | no gain beyond the measurement spread for 300 and 1,000 new tokens. A short message needs 176 more reads from the SSD |
 | The recurrent layer in steps of 64 tokens (`studies/leap`) | correct, but 4.5 ms in place of 1.9 ms for 512 tokens |
 | A separate draft network, DFlash2, 0.8 GB | no better than the search for repetitions in the text |
 | Drafts from past sessions, 21.8 million tokens (`studies/archive`) | 1.26 tokens per pass in place of 1.22 on text, 1.76 in place of 1.72 on code |
