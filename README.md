@@ -261,7 +261,7 @@ To leave memory for the context a server with an 8 GB pool reduces it as the con
 | Two layers computed in advance in place of one | 1–2% faster, 7–9% more energy |
 | A missing expert replaced by a similar one or by its simplified copy (`tests/home_test.py`, `studies/portrait.py`) | 1.3 to 1.6 times faster, but no closer to the exact answer than skipping the expert |
 | Threshold of 0.2 in place of 0.09 in the approximate mode | 54 tokens per second, visible changes in Russian answers |
-| Neural Engine (`studies/ane`) | supports only 16-bit weights, which take four times the memory. The CPU handles 4-bit weights |
+| Neural Engine (`studies/ane`) | takes weights of 16 bits and of 8 bits with one scale per row, hands 4 bits in blocks over to the CPU. Not used: 8 bits would need about 1 GB more during processing and change the results. By calculation prompt processing would become at most 1.3 times faster, not tried in the engine |
 | Products over more rows at once, half-precision registers, fewer barriers | no gain, short passes are bound by memory bandwidth |
 | Weights unpacked to 16 bits for processing the prompt | products 5–15% faster for four times the memory |
 | An expert read in parts | the reading time stays at 0.5 ms |
