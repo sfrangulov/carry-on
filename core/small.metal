@@ -2,6 +2,7 @@
 // 4 bits: codes, scales and biases as in MLX. 1 to 3: the kinds of small.py, 16 columns to a word, so a lane takes one word; 2 and 3 bits with a scale for every 16 columns, kind 1 is 2 bits with a step for every 64.
 constant uint BITS [[function_constant(6)]];   // of this kernel's matrices
 constant uint BLOCKS = 4096;   // of 256 weights, in every matrix: 512 x 2,048 or 2,048 x 512
+#pragma METAL fp math_mode(safe)   // sums in the order written here: otherwise the compiler orders them by the number of tokens, and the answer depends a little on how many were proposed (tests/block_test.py)
 struct Small { device const uint* w; device const uint* t; device const uchar* s; device const bf* d; };
 inline uint small_pages() { return BITS == 4 ? 144 : BITS == 3 ? 110 : BITS == 2 ? 84 : 72; }
 inline Small small(device const uchar* p) { Small m; m.w = (device const uint*)p; p += BLOCKS * 64; m.t = (device const uint*)p; if (BITS == 3) p += BLOCKS * 32; m.s = p; p += BLOCKS * (BITS == 3 ? 12 : BITS == 2 ? 16 : 0); m.d = (device const bf*)p; return m; }
