@@ -8,7 +8,7 @@ Reading uses mlx-vlm's layers; the pool, the ride, the loop and the Metal core t
 
   carry.py pack MODEL OUT      MLX build of the model -> files laid out for this engine
 """
-import collections, concurrent.futures as cf, ctypes, fcntl, glob, json, mmap, os, shutil, struct, sys, threading, time, types
+import collections, concurrent.futures as cf, ctypes, fcntl, glob, itertools, json, mmap, os, shutil, struct, sys, threading, time, types
 import mlx.core as mx, mlx.nn as nn, numpy as np
 from mlx_vlm.models.cache import ArraysCache
 from mlx_vlm.models.qwen4_exp import language, ple_storage
@@ -179,7 +179,11 @@ def one_block(path):
 # ---------------------------------------------------------------- the pool
 class Pool:
     """Slots for experts, shared by the SSD (writes) and the GPU (reads). Slots 0..511 double as the belt for reading."""
-    BELT = 2 * EXPERTS
+    BELT = 2 * EXPERTS; paged = False
+    @classmethod
+    def slots(cls, gb): return max(cls.BELT + 256, int(gb * 1e9 / EXPERT))
+    @property
+    def gb(self): return self.n * EXPERT / 1e9
     def __init__(self, home, slots):
         self.fd = [os.open(f"{home}/experts/{i:02d}.bin", os.O_RDONLY) for i in range(LAYERS)]
         for f in self.fd: fcntl.fcntl(f, fcntl.F_NOCACHE, 1)
@@ -239,9 +243,10 @@ class Pool:
             n = self.planned
             if n >= LAYERS or n > self.reached + 1 or n and (self.belt[(n - 1) % 2].queue or self.belt[(n - 1) % 2].moving): return
             side = n % 2; self.still(side); w = self.worth()[n * EXPERTS:(n + 1) * EXPERTS]
-            self.belt[side] = b = types.SimpleNamespace(layer=n, had=self.where[n].copy(), here=np.zeros(EXPERTS, bool), queue=collections.deque(np.argsort(-w, kind="stable").tolist()), moving=0, cond=threading.Condition(), lost=None)
+            self.belt[side] = b = types.SimpleNamespace(layer=n, had=self.where[n].copy(), here=np.zeros(EXPERTS, bool), queue=collections.deque(np.argsort(-w, kind="stable").tolist()), moving=0, cond=threading.Condition(), lost=None); self.planned_as(b)
             self.planned = n + 1; self.gate.notify_all()
         for _ in range(12): self.io.submit(self.carry, b)
+    def planned_as(self, b): pass
     def still(self, side):   # nothing is on its way to this side any more
         if b := self.belt[side]:
             with b.cond: b.cond.wait_for(lambda: not b.moving)
@@ -281,10 +286,78 @@ class Pool:
     def stop(self):   # the last two layers are still on the belt: use them
         for side in (0, 1): self.still(side); b = self.belt[side]; e = np.flatnonzero(b.here & (self.where[b.layer] < 0)); self.give(b.layer, e, side * EXPERTS + e); self.stamp[side * EXPERTS + e] = 1
 
+class Pages(Pool):
+    """The pool as one block of bytes in pages of 4,096, for experts of several kinds: each layer has its own bits, small.py tells how 2 and 3 lie. kinds: for each layer the bits of gate and up, and of down.
+    Slots have a few sizes, laid in turns, so the belt at the beginning takes from each its share; an expert goes only to slots of its layer's size. When a text is read, what the pool holds is used where it lies."""
+    paged = True; PAGE = 4096
+    def __init__(self, home, kinds, gb):
+        self.bits = [tuple(k) for k in kinds]; self.size = np.array([2 * rows.PAGES[a] + rows.PAGES[b] for a, b in self.bits]); self.side = EXPERTS * int(self.size.max()); sizes = sorted(set(self.size.tolist())); waste = lambda g: sum(min(r for r in g if r >= z) - z for z in self.size)
+        self.room = np.array(min((g for n in range(1, 4) for g in itertools.combinations(sizes, n) if g[-1] == sizes[-1]), key=waste))   # at most three sizes of slots, those that waste least
+        self.kind = np.array([int(np.flatnonzero(self.room >= z)[0]) for z in self.size], np.uint8); super().__init__(home, self.slots(gb))
+    def slots(self, gb): return max(int(gb * 1e9 / self.PAGE), 2 * self.side + LAYERS * 12 * int(self.size.max()))   # here: pages
+    @property
+    def gb(self): return self.pages * self.PAGE / 1e9
+    def take(self, pages):
+        self.pages = pages; n = np.bincount(self.kind, minlength=len(self.room)).astype(float); share = n * (pages / (n * self.room).sum()); few = share < 96   # a pass of 8 tokens may want 64 experts of one layer
+        share[few] = 96; share[~few] = n[~few] * ((pages - (96 * self.room[few]).sum()) / (n * self.room)[~few].sum()); self.many = share.astype(int); k = np.repeat(np.arange(len(n)), self.many); turn = np.concatenate([(np.arange(m) + .5) / m for m in self.many]); self.sort = k[np.argsort(turn, kind="stable")].astype(np.uint8)
+        end = np.cumsum(self.room[self.sort]); self.page = (end - self.room[self.sort]).astype(np.uint32); self.n = len(self.page); self.BELT = int(np.searchsorted(self.page, 2 * self.side)); assert end[-1] <= pages
+        self.raw = mx.zeros((pages, self.PAGE // 4), mx.uint32); mx.eval(self.raw); self.mem = [np.array(self.raw, copy=False)]; self.bytes = memoryview(self.mem[0]).cast("B")
+        self.where = np.full((LAYERS, EXPERTS), -1, np.int32); self.owner = np.full(self.n, -1, np.int32); self.stamp = np.zeros(self.n, np.int64)
+    def let_go(self): self.mem = self.raw = self.bytes = None; mx.clear_cache()
+    def bring(self, layer, e, page):
+        n = int(self.size[layer]) * self.PAGE; at = int(page) * self.PAGE
+        if os.preadv(self.fd[layer], [self.bytes[at:at + n]], e * n) != n: raise OSError(f"layer {layer}, expert {e}: short read")
+    def whole(self, job): layer, e, slot = job; self.bring(layer, e, self.page[slot])
+    def fill(self):
+        w = self.worth().reshape(LAYERS, EXPERTS); jobs = []
+        for k in range(len(self.room)): l = np.flatnonzero(self.kind == k); v = w[l].ravel(); s = np.flatnonzero(self.sort == k)[::-1]; e = np.argsort(-v, kind="stable")[:len(s)]; e = e[v[e] > 0]; jobs += [(int(l[x // EXPERTS]), int(x % EXPERTS), int(p)) for x, p in zip(e, s)]
+        list(self.io.map(self.whole, jobs))
+        for l, e, p in jobs: self.where[l, e] = p; self.owner[p] = l * EXPERTS + e
+    def cheapest(self, layer, k, spare):
+        """k slots of this layer's size whose experts are worth least."""
+        v = np.where(self.owner < 0, -1.0, self.worth()[self.owner]); v[spare] = np.inf; v[self.sort != self.kind[layer]] = np.inf; v = np.argpartition(v, k - 1)[:k]; assert (self.sort[v] == self.kind[layer]).all(); return v
+    def need(self, layer, idx):
+        """Make sure these experts are in memory; returns where each of the 256 begins."""
+        self.used(layer, idx.reshape(-1, 8)); u = np.unique(idx); s = self.where[layer, u]; self.now += 1; self.stamp[s[s >= 0]] = self.now; miss = u[s < 0]; self.asked += u.size
+        if miss.size: t = time.perf_counter(); v = self.cheapest(layer, miss.size, self.stamp >= self.now - 2); self.drop(v); self.give(layer, miss, v); self.stamp[v] = self.now; self.missed += miss.size; list(self.io.map(self.whole, [(layer, int(e), int(p)) for e, p in zip(miss, v)])); self.wait += time.perf_counter() - t
+        return self.page[self.where[layer]]
+    def carry(self, b):
+        while True:
+            with b.cond:
+                if not b.queue: break
+                e = b.queue.popleft(); b.moving += 1
+            try:
+                if b.had[e] < 0: self.bring(b.layer, e, b.page[e]); self.carried += 1
+            except Exception as x: b.lost = x
+            with b.cond: b.here[e] = True; b.moving -= 1; b.cond.notify_all()
+        self.go_on()
+    def planned_as(self, b): b.page = np.where(b.had >= 0, self.page[b.had], b.layer % 2 * self.side + np.arange(EXPERTS) * self.size[b.layer]).astype(np.uint32); return b
+    def ask(self, layer, indices, last): super().ask(layer, indices, last); return self.belt[layer % 2].page
+    belts = (None, None)
+    def keep(self, layer, routes):
+        self.used(layer, routes); b = self.belt[layer % 2]; w = self.worth()[layer * EXPERTS:(layer + 1) * EXPERTS]; k = self.kind[layer]; best = np.argsort(-w, kind="stable")[:int((self.sort[self.BELT:] == k).sum() // (self.kind == k).sum())]; best = best[(w[best] > 0) & b.here[best]]
+        with self.gate:   # the next layer counts on what it has found in the pool
+            new = best[self.where[layer, best] < 0]; n = self.belt[1 - layer % 2]
+            if not new.size: return
+            spare = np.zeros(self.n, bool); spare[:self.BELT] = True; mine = self.where[layer, best]; spare[mine[mine >= 0]] = True
+            if n and n.layer == layer + 1: spare[n.had[n.had >= 0]] = True
+            v = self.cheapest(layer, new.size, spare); self.drop(v); self.give(layer, new, v); self.stamp[v] = self.now
+        m, z = self.mem[0], int(self.size[layer]); list(self.copies.map(lambda p: m.__setitem__(slice(int(p[1]), int(p[1]) + z), m[int(p[0]):int(p[0]) + z]), zip(b.page[new], self.page[v])))
+    def stop(self):
+        for side in (0, 1): self.still(side)
+    def say(self, layer, x, idx, page): return rows.paged(x, idx, self.raw, mx.array(page), self.bits[layer])
+
 class Switch(nn.Module):
     """Stands where the 256 experts of a layer were."""
     def __init__(self, pool, layer): super().__init__(); self._pool, self._layer, self._seen, self._last = pool, layer, None, True   # _seen: the choices of the router while a long text is read
     def __call__(self, x, indices, *a, **k):
+        if self._pool.paged:
+            if self._seen is None:
+                out, n = [], max(1, int(self._pool.many[self._pool.kind[self._layer]]) // 12)   # a layer with few slots takes a short text in pieces
+                for a in range(0, x.shape[1], n): i = indices[:, a:a + n]; out.append(self._pool.say(self._layer, x[:, a:a + n].astype(mx.float16), i, self._pool.need(self._layer, np.array(i)))); x.shape[1] > n and mx.eval(out[-1])
+                return out[0] if len(out) == 1 else mx.concatenate(out, axis=1)
+            self._seen.append(indices); page = self._pool.ask(self._layer, indices, self._last)
+            return self._pool.say(self._layer, x.astype(mx.float16), indices, page)
         if self._seen is not None: self._seen.append(indices); belt = self._pool.ask(self._layer, indices, self._last); return rows.experts(x, indices, belt) if x.dtype == mx.float16 else belt(x, indices, *a, **k)
         return self._pool.all(x, mx.array(self._pool.need(self._layer, np.array(indices))), *a, **k)
 
@@ -334,10 +407,11 @@ class Engine:
     trust = int(os.environ.get("TRUST", 99))   # an echo longer than this needs no word of the head; 99: the head always vouches, 32 against 29 tokens a second on edits and code
     def __init__(self, home=HOME, gb=4.0, polite=False):
         """gb: memory for experts. polite: give some of it back while the Mac is short of memory; never more than gb."""
+        import core; core.build().core_note()   # from here on the core knows the buffers MLX makes
         self.polite, self.gb = polite, gb; mx.set_cache_limit(150_000_000)   # more spare memory does not make reading quicker
         ix = json.load(open(f"{home}/index.json")); self.model_path = os.path.join(home, ix["model"])
         self.cfg = c = TextConfig(**{**{k: v for k, v in ix["text_config"].items() if v is not None and k in TextConfig.__dataclass_fields__}, "ple_storage": {"manifest": f"{home}/table.json"}})
-        self.pool = Pool(home, max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.lm = lm = LanguageModel(c)
+        self.pool = Pages(home, ix["experts"], gb) if "experts" in ix else Pool(home, Pool.slots(gb)); self.lm = lm = LanguageModel(c)
         for i, l in enumerate(lm.model.layers): l.mlp.switch_mlp = Switch(self.pool, i)
         for l in lm.model.layers: l.attn_hyper_connection.hc_norm.__class__ = l.mlp_hyper_connection.hc_norm.__class__ = Norm
         lm.model.embed_tokens = self.embed = Rows(f"{home}/embed.safetensors"); lm.set_dtype(mx.float16)
@@ -347,7 +421,7 @@ class Engine:
     def resize(self, gb):
         """Another size of the pool, also in the middle of an answer: with every expert waited for, the text does not depend on it."""
         if self.core: self.core.rest()
-        self.pool.let_go(); self.pool.take(max(Pool.BELT + 256, int(gb * 1e9 / EXPERT))); self.pool.fill()
+        self.pool.let_go(); self.pool.take(self.pool.slots(gb)); self.pool.fill()
         if self.core: self.core.pool(self.pool)
     short, seen, shrunk, back, wait = None, -9e9, -9e9, -9e9, 60   # since when memory is short; the last look; when the pool last gave way and came back; how long it then stays small
     LONG = (70000, 3.0), (24000, 4.0), (6000, 6.0); talked = -9e9, 0   # from so many tokens on the pool is at most so large; the last long talk and its size
@@ -356,7 +430,7 @@ class Engine:
         a quarter of it after 12 seconds, two fifths after 4 in a critical moment, again if that was not enough, down to 2 GB. Between two answers, after a minute of calm, it takes its full size again; if that brings the shortage back, the next wait is twice as long.
         A long talk needs memory itself: from about 10 GB in all macOS swaps and reading falls to a third (tests/long_test.py). So between answers the pool makes room for it, once, and has its size back a minute after the last long turn."""
         if not self.polite: return
-        have, p, now = self.pool.n * EXPERT / 1e9, pressure(), clock(); self.short = None if p < 2 else self.short if self.short is not None and now - self.seen < 5 else now; self.seen = now
+        have, p, now = self.pool.gb, pressure(), clock(); self.short = None if p < 2 else self.short if self.short is not None and now - self.seen < 5 else now; self.seen = now
         if between and (most := next((g for n, g in self.LONG if tokens > n), 0)): self.talked = now, most
         top = min(self.gb, self.talked[1]) if now - self.talked[0] < 60 else self.gb
         if between and have > top + .1: self.resize(top); return
@@ -398,7 +472,9 @@ class Engine:
         """One pass over 1 to 8 tokens by MLX: the judge of the Metal core (core.py), which does the same several times faster."""
         V, pool = self.V, self.pool; a = np.asarray(ids, np.int64)[None]; h = mx.tile(self.embed(a), (1, 1, self.cfg.hc_count)); a = mx.array(a)
         for i, (l, c) in enumerate(zip(self.layers, state)):
-            x, h, w, idx, s, shared = V.front(l, h, a, c); h = V.back(pool.all, x, h, w, mx.array(pool.need(i, np.array(idx))), s, shared)
+            x, h, w, idx, s, shared = V.front(l, h, a, c)
+            if pool.paged: h = V._inject((pool.say(i, x.astype(mx.float16), idx, pool.need(i, np.array(idx))) * s[..., None]).sum(axis=-2) + shared, h, w); continue
+            h = V.back(pool.all, x, h, w, mx.array(pool.need(i, np.array(idx))), s, shared)
         return V._hyper_connection(self.mixer, h)
     def logits(self, hidden): return self.V._linear(self.lm.lm_head, hidden)[0].astype(mx.float32)
     def write(self, ids, state, length, limit=512, stop=(), past=(), block=8, pace=0, seed=None, shy=None, turn=None, **how):

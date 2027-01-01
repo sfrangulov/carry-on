@@ -1,9 +1,10 @@
-"""fetch.py head | fine: the few parts of two big models that the engine needs, by byte ranges at pinned revisions, into ~/.cache/carry-on.
-head: the model's own look-ahead head (mtp.*, 1.7 GB of bfloat16), which the MLX build leaves out. fine: the layers for which 8 bits pay (0.9 GB), out of a build of 34.6 GB."""
-import json, os, struct, sys, urllib.request
+"""fetch.py head | fine | outputs: the few parts of two big models that the engine needs, by byte ranges at pinned revisions, into ~/.cache/carry-on.
+head: the model's own look-ahead head (mtp.*, 1.7 GB of bfloat16), which the MLX build leaves out. fine: the layers for which 8 bits pay (0.9 GB), out of a build of 34.6 GB. outputs: the matrices that small.py keeps in 8 bits, in 16 (0.8 GB)."""
+import json, os, struct, sys, urllib.request; from small import EIGHT
 from concurrent.futures import ThreadPoolExecutor
 PARTS = {"head": ("Qwen/Qwen4-35B-A3B", "c93e56b88723044caa5fb44d752795e41f7a0cc8", lambda k: k.startswith("mtp."), "head-bf16.safetensors"),
-         "fine": ("unsloth/Qwen4-35B-A3B-MLX-4bit", "ee9d210744422f9c29214c69ad16ac2f13e0b115", lambda k: k.startswith("language_model.") and any(x in k for x in ("hyper_connection", ".ple.key_proj", ".ple.value_proj", "embed_tokens")), "fine-8bit.safetensors")}
+         "fine": ("unsloth/Qwen4-35B-A3B-MLX-4bit", "ee9d210744422f9c29214c69ad16ac2f13e0b115", lambda k: k.startswith("language_model.") and any(x in k for x in ("hyper_connection", ".ple.key_proj", ".ple.value_proj", "embed_tokens")), "fine-8bit.safetensors"),
+         "outputs": ("Qwen/Qwen4-35B-A3B", "c93e56b88723044caa5fb44d752795e41f7a0cc8", lambda k: k.startswith("model.language_model.layers.") and any(x in k for x in EIGHT), "outputs-bf16.safetensors")}
 PIECE = 32 << 20; ask = lambda url, **h: urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "python", **h}), timeout=60)
 
 def fetch(what):

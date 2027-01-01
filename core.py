@@ -19,7 +19,7 @@ def half(a): return np.array(a.astype(mx.float16).view(mx.uint16))
 class Core:
     STAT = ("asked", "missed", "waits", "ahead", "wait_ms", "encode_ms", "run_ms", "gpu_ms", "gave_way", "head_ms", "invited")
     def __init__(self, engine):
-        self.e, self.l = engine, build(); pool = engine.pool; self.c = C.c_void_p(self.l.core_new(open(f"{HERE}/core/core.metal").read().encode(), f"{os.path.dirname(mx.__file__)}/lib/mlx.metallib".encode())); self.check()
+        self.e, self.l = engine, build(); pool = engine.pool; self.c = C.c_void_p(self.l.core_new((open(f"{HERE}/core/core.metal").read() + open(f"{HERE}/core/small.metal").read()).encode(), f"{os.path.dirname(mx.__file__)}/lib/mlx.metallib".encode())); self.check()
         block = np.array(engine.dense, copy=False); off = (C.c_size_t * len(engine.offsets))(*engine.offsets); self.l.core_memory(self.c, "\n".join(engine.names).encode(), ptr(block), C.c_size_t(block.nbytes), off)
         self.stat = np.zeros(11, np.float64); self.V = engine.cfg.vocab_size; self.pool(pool, 6)
         p = self.table = engine.layers[1].ple.ple_embedding; t = p.ngram_embedding; self.keys = [np.array(x, np.int64) for x in (p.layer_multipliers, p.ngram_heads_vocab_sizes, p.ngram_heads_offsets)]; assert t._interleaved.shape[1] == 72
@@ -33,6 +33,8 @@ class Core:
         for n, x in zip(("weight", "scales", "biases"), self.rows): self.l.core_memory(self.c, f"mtp.words.{n}".encode(), ptr(x), C.c_size_t(x.nbytes), (C.c_size_t * 1)(0))
     def home(self, d, invite=4.0): a = np.broadcast_to(np.float32(d), 40).copy(); self.l.core_home(self.c, ptr(a), C.c_float(invite))
     def pool(self, pool, threads=0):
+        if pool.paged:
+            self.made = np.stack([pool.size * pool.PAGE, *np.array(pool.bits).T], 1).astype(np.uint32); return self.l.core_pages(self.c, pool.n, ptr(pool.mem[0]), C.c_size_t(pool.mem[0].nbytes), ptr(pool.page), ptr(pool.sort), ptr(pool.kind), ptr(self.made), ptr(pool.where), ptr(pool.owner), ptr(pool.stamp), ptr(pool.clock), ptr(pool.use), (C.c_int * 40)(*pool.fd), ptr(self.stat), threads)
         mem = (C.c_void_p * 9)(*[m.ctypes.data for m in pool.mem]); size = (C.c_size_t * 9)(*[m[0].nbytes for m in pool.mem])
         self.l.core_pool(self.c, pool.n, mem, size, ptr(pool.where), ptr(pool.owner), ptr(pool.stamp), ptr(pool.clock), ptr(pool.use), (C.c_int * 40)(*pool.fd), ptr(self.stat), threads)
     def rest(self): self.l.core_rest(self.c)   # the pool's memory may go; pool() brings another

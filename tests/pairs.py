@@ -1,0 +1,9 @@
+"""pairs.py OLD NEW: two packs on the same questions of the three benchmarks: solved, corrected, spoiled, exact McNemar test, and all three together. OLD and NEW: the endings of the files in results/, fine and gsq for instance. Run like ifeval_judge.py."""
+import contextlib, io, json, math, os, random, runpy, sys
+old, new = sys.argv[1:3]; B = os.path.expanduser("~/.cache/carry-on/bench"); sys.path.insert(0, B); import langdetect; from instruction_following_eval import evaluation_lib as lib
+inp = lib.read_prompt_list(f"{B}/ifeval.jsonl"); rows = lambda f: [json.loads(x) for x in open(f)]; p = lambda w, l: min(1, 2 * sum(math.comb(w + l, i) for i in range(min(w, l) + 1)) / 2 ** (w + l)) if w + l else 1
+def told(f): random.seed(1); langdetect.DetectorFactory.seed = 1; said = {r["prompt"]: r["text"] for r in rows(f)}; return {i.key: lib.test_instruction_following_strict(i, said).follow_all_instructions for i in inp if i.prompt in said}
+get = {"HumanEval": lambda t: {r["task"]: r["ok"] for r in rows(f"results/humaneval-{t}.jsonl") if not r["rule"]}, "GSM8K": lambda t: {r["n"]: r["ok"] for r in rows(f"results/gsm8k-exact-{t}.jsonl")}, "IFEval": lambda t: told(f"results/ifeval-exact-{t}.jsonl")}; W = L = A = C = N = 0
+for k, f in get.items():
+    a, b = f(old), f(new); both = a.keys() & b.keys(); w, l = sum(b[x] and not a[x] for x in both), sum(a[x] and not b[x] for x in both); sa, sb = sum(a[x] for x in both), sum(b[x] for x in both); W += w; L += l; A += sa; C += sb; N += len(both); print(f"{k:10} {old} {sa}, {new} {sb} of {len(both)} | corrected {w}, spoiled {l}, p = {p(w, l):.2f}")
+d = (W - L) / N; s = math.sqrt(max(W + L - (W - L) ** 2 / N, 0)) / N; print(f"{'all':10} {old} {A}, {new} {C} of {N} | corrected {W}, spoiled {L}, p = {p(W, L):.2f} | difference {100 * d:+.1f} points, 95% interval {100 * (d - 1.96 * s):+.1f} to {100 * (d + 1.96 * s):+.1f}")
