@@ -274,11 +274,28 @@ To leave memory for the context a server with an 8 GB pool reduces it as the con
 | Control code moved from Python to Rust | at most 2 of 29 ms per token were spent outside the GPU and the SSD, most of it was removed by other means |
 | The Neutrino-2 model (4.8 GB) as the agent | 5 of 5 runs succeeded in 87 s on average, but long lists repeat without end |
 
+### 3.8. Change of topic
+
+The pool chooses experts by their use in the last tokens, so right after a change of topic these counts are out of date. To estimate the loss, 13 pieces of 200 tokens from different files were given to the core one after another: code in Python and Metal, Russian and English text, 12 changes in all. The pool held 4 GB, every pass one token, without speculative decoding. Separately the engine was asked six short questions in a row. There the prompt is read before the answer begins and reading fills the pool with the experts of the new text.
+
+**Table 13.** Share of experts found in the pool after a change of topic, 4 GB
+
+| Tokens after the change | Another file, same language (3 changes) | Another topic or language (9 changes) | Time per token, all 12 changes | New question (6 questions) |
+|---|---|---|---|---|
+| 1–5 | 70% | 61% | 44 ms | 75% |
+| 6–10 | 80% | 71% | 38 ms | 79% |
+| 11–20 | 85% | 76% | 34 ms | 79% |
+| 21–50 | 87% | 81% | 32 ms | 80% |
+| 51–100 | 87% | 82% | 31 ms | 82% |
+| 101–200 | 84% | 83% | 32 ms | not measured |
+
+A change of topic adds about 0.13 s in total to the first 50 tokens. During the first 20 tokens after a move to another topic or language about 1,800 experts are loaded from the SSD, while the pool holds 2,260, so its contents are soon renewed. In three runs the shares differed by at most 0.1 percentage points. The times are those of the third run. The effect of a change of topic with speculative decoding was not measured.
+
 ## 4. Discussion
 
 ### 4.1. Interpretation
 
-The gain in speed comes mostly from less idle time. A pass of one token keeps the GPU busy for 16.5 ms, a pass of two for 20 ms. The rest is spent waiting for experts, so the speed depends strongly on the pool size and on changes of topic. Six different questions in a row with an 8 GB pool ran at 40 to 54 tokens per second. Edits of code, where repetitions are more frequent, reached 77.
+The gain in speed comes mostly from less idle time. A pass of one token keeps the GPU busy for 16.5 ms, a pass of two for 20 ms. The rest is spent waiting for experts, so the speed depends strongly on the pool size. A change of topic slows down only the first tokens after it (Section 3.8). Six different questions in a row with an 8 GB pool ran at 40 to 54 tokens per second. Edits of code, where repetitions are more frequent, reached 77.
 
 The experiments with expert prediction showed that the upper bound of a gain is worth estimating before development. A simulation with perfect predictions gave a bound of 22%, which made further training of the network pointless.
 
@@ -422,6 +439,7 @@ zsh tests/fetch_benches.sh                       # the public benchmarks at the 
 |---|---|
 | Comparison with other engines | `zsh versus/all.sh`: needs `llama-server` and `macmon` from Homebrew and the weights of the other engines, an hour or more |
 | Speed of Carry-on, some minutes | `.venv/bin/python versus/ours.py 4 200 ru,code,edit` |
+| Change of topic, about two minutes | `.venv/bin/python measure/topic_change.py 4` |
 | Spec-Bench | `.venv/bin/python versus/spec_bench.py exact 128 5 8` |
 | Quality on tasks | `zsh versus/night2.sh quality`, one to two hours; `zsh versus/night_fine.sh 1 8` waits for the night and gives way to whoever uses the server |
 | Quality of the weights | `PACK=FOLDER .venv/bin/python studies/weights_test.py ~/.cache/carry-on/texts/ru.txt 5` |
