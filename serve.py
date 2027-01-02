@@ -41,7 +41,7 @@ class Worker(threading.Thread):
 
 EFFORT = {"none": "off", "off": "off", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh"}
 class Api(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"; worker = None
+    protocol_version = "HTTP/1.1"; worker = None; QUIET = 10   # seconds without a word at most: programs hang up after some minutes of silence (pi after 300 s), and only a word tells that they are gone
     def log_message(self, *a): pass
     def send(self, code, body):
         b = json.dumps(body, ensure_ascii=False).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
@@ -62,7 +62,8 @@ class Api(BaseHTTPRequestHandler):
         def events():   # stop strings are cut here; the model is told to end
             text = ""
             while True:
-                kind, x = out.get()
+                try: kind, x = out.get(timeout=self.QUIET)
+                except queue.Empty: yield "wait", None; continue   # its turn has not come, the model is being loaded
                 if kind == "text" and ends:
                     text += x; at = min((i for s in ends if (i := text.find(s)) >= 0), default=-1)
                     if at >= 0: gone.set(); yield "text", x[:max(0, len(x) - (len(text) - at))]; yield "end", dict(reason="stop", prompt=0, written=0, known=0); return
@@ -83,6 +84,7 @@ class Api(BaseHTTPRequestHandler):
             say = lambda delta, end=None: (self.wfile.write(f"data: {json.dumps({**head('chat.completion.chunk'), 'choices': [{'index': 0, 'delta': delta, 'finish_reason': end}]}, ensure_ascii=False)}\n\n".encode()), self.wfile.flush()); say({"role": "assistant", "content": ""})
             for kind, x in events():
                 if kind == "read": self.wfile.write(f": reading {100 * x:.0f}%\n\n".encode()); self.wfile.flush()
+                elif kind in ("wait", "call"): self.wfile.write(b": waiting\n\n" if kind == "wait" else f": a tool call, {x} tokens so far\n\n".encode()); self.wfile.flush()
                 elif kind == "text": say({"content": x})
                 elif kind == "think": say({"reasoning_content": x})
                 elif kind == "tool": say({"tool_calls": [call(x, calls)]}); calls += 1

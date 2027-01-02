@@ -542,7 +542,7 @@ zsh tests/fetch_benches.sh                       # открытые бенчма
 | Качество весов | `PACK=ПАПКА .venv/bin/python studies/weights_test.py ~/.cache/carry-on/texts/ru.txt 5` |
 | Верно ли считает ядро? | `tests/core_test.py`, `tests/block_test.py`, `tests/paged_test.py`, `tests/quality.py FILE`, `tests/truth_test.py` |
 | Верно ли хранится состояние? | `tests/once_test.py`, `tests/ways_test.py`, `tests/saved_test.py`, `tests/broken_test.py`, `tests/resize_test.py`, `tests/let_go_test.py` |
-| Верно ли работает сервер? | `./carry-on serve &`, затем `tests/api_test.py`, `tests/rough_test.py`; `tests/leave_test.py` запускает свой |
+| Верно ли работает сервер? | `./carry-on serve &`, затем `tests/api_test.py`, `tests/rough_test.py`; `tests/leave_test.py` запускает свой; `tests/silence_test.py` обходится без модели и проверяет, что при долгом вызове инструмента сервер не молчит минутами (pi обрывает связь через 300 с) |
 | Верно ли выбирается токен? | `tests/pick_test.py`, `tests/dice_test.py`, `tests/calm_test.py`, `tests/marks_test.py`, `tests/shy_test.py`, `tests/glue_test.py` |
 | Работа агента | `tests/agent_test.py`, `tests/pi_test.py low`, `tests/long_test.py 4 5500`, `tests/deep_test.py 115000` |
 

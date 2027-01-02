@@ -141,7 +141,7 @@ class Talk:
         parts = re.split("\ufdd0(\\d+)\ufdd1", self.tok.apply_chat_template(ms, tools=tools or None, tokenize=False, add_generation_prompt=True, reasoning_effort=effort)); own = [self.tok.encode(x, add_special_tokens=False) for x in parts[::2]]
         return own[0] + [i for n, x in zip(parts[1::2], own[1:]) for i in self.tok.encode(marks[int(n)], add_special_tokens=False, split_special_tokens=True) + x]
     def answer(self, ids, limit=4096, tools=None, tick=None, block=8, seed=None, shy=None, **how):
-        """Yields (kind, text): "think", "text", "tool" (a dict), last "end" with the figures. how: temperature, top_p, top_k, min_p; by default thoughts are drawn with the model's own values and the answer after them more calmly."""
+        """Yields (kind, text): "think", "text", "tool" (a dict), "call" (how many tokens of one are written), last "end" with the figures. how: temperature, top_p, top_k, min_p; by default thoughts are drawn with the model's own values and the answer after them more calmly."""
         calm = {**(self.how if "temperature" in how else self.CALM), **how}; how = {**self.how, **how} if ids[-1] == self.think else dict(calm); e = self.e; t0 = time.time(); cut = max(len(ids) - 8, len(ids) - 1 - ids[::-1].index(self.start) if self.start in ids else 0) if len(ids) > 8 else 1; cut = max(1, min(cut, len(ids) - 1)); had, state = self.recall(ids[:cut + 1]); e.fit(True, len(ids))
         for a, b in self.parts(ids, len(had), cut):   # what other questions may share is read and saved on its own
             e.read(ids[a:b], state, (lambda i, h: tick((a + (b - a) * (i + 1) / carry.LAYERS) / cut)) if tick else None); self.remember(ids[:b], state, disk=b - a >= self.LONG)
@@ -154,7 +154,9 @@ class Talk:
                     try: c = qwen3_coder.parse_tool_call(self.tok.decode(call), tools); yield "tool", c
                     except (ValueError, KeyError): yield "text", self.tok.decode([self.tool, *call, b])
                     kind = "text"; call = []
-                else: call.append(b)
+                else:
+                    call.append(b)
+                    if len(call) % 64 == 0: yield "call", len(call)   # a call goes out whole, a long file takes minutes: who waits is told that it goes on, and may leave
                 continue
             if b in (self.think, self.unthink, self.tool):
                 if s := say.rest(): yield kind, s

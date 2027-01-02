@@ -542,7 +542,7 @@ zsh tests/fetch_benches.sh                       # the public benchmarks at the 
 | Quality of the weights | `PACK=FOLDER .venv/bin/python studies/weights_test.py ~/.cache/carry-on/texts/ru.txt 5` |
 | Is the core right? | `tests/core_test.py`, `tests/block_test.py`, `tests/paged_test.py`, `tests/quality.py FILE`, `tests/truth_test.py` |
 | Is the state right? | `tests/once_test.py`, `tests/ways_test.py`, `tests/saved_test.py`, `tests/broken_test.py`, `tests/resize_test.py`, `tests/let_go_test.py` |
-| Is the server right? | `./carry-on serve &`, then `tests/api_test.py`, `tests/rough_test.py`; `tests/leave_test.py` starts its own |
+| Is the server right? | `./carry-on serve &`, then `tests/api_test.py`, `tests/rough_test.py`; `tests/leave_test.py` starts its own; `tests/silence_test.py` needs no model and checks that a long tool call is never silent for minutes (pi hangs up after 300 s) |
 | Is the choice of a token right? | `tests/pick_test.py`, `tests/dice_test.py`, `tests/calm_test.py`, `tests/marks_test.py`, `tests/shy_test.py`, `tests/glue_test.py` |
 | Agent work | `tests/agent_test.py`, `tests/pi_test.py low`, `tests/long_test.py 4 5500`, `tests/deep_test.py 115000` |
 
