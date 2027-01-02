@@ -404,9 +404,10 @@ const char* core_spent(Core* c) { static str s; s.clear(); std::vector<std::pair
 // the state: where to copy from and to
 void* core_part(Core* c, const char* what, int i) {
   str w(what); Layer& l = c->layer[i < 0 ? 0 : i]; Arg a{}; if (w == "S") a = l.S; else if (w == "conv") a = l.hist.at(size_t(c->ring - 3) * H * 2); else if (w == "K") a = l.K; else if (w == "V") a = l.V; else if (w == "IK") a = l.IK; else if (w == "BK") a = l.BK; else if (w == "ple") a = c->phist.at(size_t(c->pring - 9) * H * 2);
-  else if (w == "logits") a = c->logits; else if (w == "guess") a = c->g.logits; else if (w == "hidden") a = c->hidden; else if (w == "h") a = c->h; else if (w == "x") a = c->x; else if (w == "branch") a = c->branch; else if (w == "slots") a = c->slots; else if (w == "orouter") a = c->orouter; else if (w == "share") a = c->share; else return nullptr; return a.p();
+  else if (w == "logits") a = c->logits; else if (w == "lost") a = c->lost; else if (w == "guess") a = c->g.logits; else if (w == "hidden") a = c->hidden; else if (w == "h") a = c->h; else if (w == "x") a = c->x; else if (w == "branch") a = c->branch; else if (w == "slots") a = c->slots; else if (w == "orouter") a = c->orouter; else if (w == "share") a = c->share; else return nullptr; return a.p();
 }
-void core_begin(Core* c, int length, const int64_t* before) { @autoreleasepool { c->ready.cb = nil; c->last_ids.clear(); c->before[0] = before[0]; c->before[1] = before[1]; c->L = length; c->kept = 0; c->ring = 3; c->pring = 9; } }
+void core_begin(Core* c, int length, const int64_t* before) { @autoreleasepool { c->ready.cb = nil; *(volatile uint32_t*)c->lost.p() = 0;   // one pass that gave up must not stop all the later ones
+  c->last_ids.clear(); c->before[0] = before[0]; c->before[1] = before[1]; c->L = length; c->kept = 0; c->ring = 3; c->pring = 9; } }
 void core_lend(Core* c, int i, void* K, void* V, void* BK, size_t size) { @autoreleasepool { c->lend(c->layer[i], K, V, BK, size); } }
 // The state goes back to MLX, and so does the memory: the pool and the common layers are known to the GPU twice, and while both hold them, 7 GB count as 13 and other programs find no graphics memory (measure/neighbours.py)
 void core_return(Core* c) { @autoreleasepool { for (auto& l : c->layer) if (!l.lin) c->give_back(l); [c->home commit]; [c->home endResidency]; c->fresh = true; } }

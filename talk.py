@@ -1,6 +1,6 @@
 """One conversation partner on top of the engine: chat template, saved states (nothing is read twice), thoughts, answers and tool calls apart.
 Texts whose state is worth keeping lie in ~/.cache/carry-on/states: token numbers and numbers of the model, on this Mac only."""
-import copy, hashlib, json, os, re, time
+import copy, hashlib, json, os, re, sys, time
 import mlx.core as mx, numpy as np
 from mlx_lm.tool_parsers import qwen3_coder
 from mlx_vlm.models.cache import ArraysCache
@@ -143,8 +143,14 @@ class Talk:
     def answer(self, ids, limit=4096, tools=None, tick=None, block=8, seed=None, shy=None, **how):
         """Yields (kind, text): "think", "text", "tool" (a dict), "call" (how many tokens of one are written), last "end" with the figures. how: temperature, top_p, top_k, min_p; by default thoughts are drawn with the model's own values and the answer after them more calmly."""
         calm = {**(self.how if "temperature" in how else self.CALM), **how}; how = {**self.how, **how} if ids[-1] == self.think else dict(calm); e = self.e; t0 = time.time(); cut = max(len(ids) - 8, len(ids) - 1 - ids[::-1].index(self.start) if self.start in ids else 0) if len(ids) > 8 else 1; cut = max(1, min(cut, len(ids) - 1)); had, state = self.recall(ids[:cut + 1]); e.fit(True, len(ids))
-        for a, b in self.parts(ids, len(had), cut):   # what other questions may share is read and saved on its own
-            e.read(ids[a:b], state, (lambda i, h: tick((a + (b - a) * (i + 1) / carry.LAYERS) / cut)) if tick else None); self.remember(ids[:b], state, disk=b - a >= self.LONG)
+        for left in (2, 1, 0):
+            try:
+                for a, b in self.parts(ids, len(had), cut):   # what other questions may share is read and saved on its own
+                    e.read(ids[a:b], state, (lambda i, h: tick((a + (b - a) * (i + 1) / carry.LAYERS) / cut)) if tick else None); self.remember(ids[:b], state, disk=b - a >= self.LONG)
+                break
+            except RuntimeError as x:   # macOS takes the GPU away when the screen has to wait for it ("Impacting Interactivity"), seen twice in 660,000 tokens: read again from the last part that was saved
+                if "Command buffer execution failed" not in str(x) or not left: raise
+                print(f"! the GPU was taken away while reading, once more: {x}", file=sys.stderr, flush=True); state = None; time.sleep(3 - left); had, state = self.recall(ids[:cut + 1])
         t1 = time.time(); out = []; kind = "think" if ids[-1] == self.think else "text"; say = Speaker(self.tok); reason = "length"; call = []; first = None
         for b in e.write(ids[cut:], state, cut, limit, self.stop, ids[:cut], block, self.pace, seed, shy, (self.unthink, calm), **how):
             first = first or time.time(); out.append(b)
