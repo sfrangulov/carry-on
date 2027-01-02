@@ -1,6 +1,6 @@
 """carry-on chat | carry-on serve [--port 8765]: Qwen4-35B-A3B on this Mac, in the terminal or for programs that speak the OpenAI chat API.
 One model, one answer at a time; others wait their turn. Without work for --idle minutes the model leaves the memory and comes back in about two seconds."""
-import argparse, json, os, queue, signal, sys, threading, time, uuid
+import argparse, json, os, queue, signal, sys, threading, time, traceback, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 NAME = "qwen4-35b-a3b"
 
@@ -37,7 +37,7 @@ class Worker(threading.Thread):
                     out.put(e)
                     if gone.is_set(): g.close(); break
             except Gone: pass
-            except Exception as e: out.put(("error", f"{type(e).__name__}: {e}")); print(f"! {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            except Exception as e: out.put(("error", f"{type(e).__name__}: {e}")); print(f"! {type(e).__name__}: {e}", file=sys.stderr, flush=True); traceback.print_exc()
 
 EFFORT = {"none": "off", "off": "off", "minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh"}
 class Api(BaseHTTPRequestHandler):

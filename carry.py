@@ -320,9 +320,9 @@ class Pages(Pool):
         """k slots of this layer's size whose experts are worth least."""
         v = np.where(self.owner < 0, -1.0, self.worth()[self.owner]); v[spare] = np.inf; v[self.sort != self.kind[layer]] = np.inf; v = np.argpartition(v, k - 1)[:k]; assert (self.sort[v] == self.kind[layer]).all(); return v
     def need(self, layer, idx):
-        """Make sure these experts are in memory; returns where each of the 256 begins."""
+        """Make sure these experts are in memory; returns where each of the 256 begins. Only those of this very call are kept from leaving: what was asked for before has been computed, as the router's choice is known here. To spare the two calls before as well left no room in a layer with 96 slots, about once in 350 short texts (tests/room_test.py)."""
         self.used(layer, idx.reshape(-1, 8)); u = np.unique(idx); s = self.where[layer, u]; self.now += 1; self.stamp[s[s >= 0]] = self.now; miss = u[s < 0]; self.asked += u.size
-        if miss.size: t = time.perf_counter(); v = self.cheapest(layer, miss.size, self.stamp >= self.now - 2); self.drop(v); self.give(layer, miss, v); self.stamp[v] = self.now; self.missed += miss.size; list(self.io.map(self.whole, [(layer, int(e), int(p)) for e, p in zip(miss, v)])); self.wait += time.perf_counter() - t
+        if miss.size: t = time.perf_counter(); v = self.cheapest(layer, miss.size, self.stamp == self.now); self.drop(v); self.give(layer, miss, v); self.stamp[v] = self.now; self.missed += miss.size; list(self.io.map(self.whole, [(layer, int(e), int(p)) for e, p in zip(miss, v)])); self.wait += time.perf_counter() - t
         return self.page[self.where[layer]]
     def carry(self, b):
         while True:
