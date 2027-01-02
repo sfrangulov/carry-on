@@ -1,12 +1,12 @@
 # Carry-on: running the Qwen4-35B-A3B language model on a computer with 16 GB of memory
 
-S. Frangulov. Idea: S. Frangulov and Claude (Anthropic). Version of 31 December 2026. Code: [github.com/sfrangulov/carry-on](https://github.com/sfrangulov/carry-on), MIT licence. DOI: [10.5281/zenodo.25845997](https://doi.org/10.5281/zenodo.25845997). По-русски: [README.ru.md](README.ru.md).
+S. Frangulov. Idea: S. Frangulov and Claude (Anthropic). Version of 2 January 2027. Code: [github.com/sfrangulov/carry-on](https://github.com/sfrangulov/carry-on), MIT licence. DOI: [10.5281/zenodo.25845997](https://doi.org/10.5281/zenodo.25845997). По-русски: [README.ru.md](README.ru.md).
 
 *Installation and use are described in [Appendix A](#appendix-a-installation-and-use), the way to repeat the measurements in [Appendix B](#appendix-b-repeating-the-measurements).*
 
 ## Abstract
 
-This work studies how mixture-of-experts language models can run on personal computers whose memory is smaller than the weights of the model. The aim is to run Qwen4-35B-A3B (32.2 GB in 4 bits) on an Apple M2 Pro with 16 GB of unified memory without skipping experts or changing the result of the computation. A dedicated engine is proposed. Frequently used experts stay in a pool of limited size, the others are read from the SSD during the pass. The GPU receives one sequence of commands for the whole pass and keeps computing while data arrive. Speculative decoding speeds up generation further. With a 4 GB pool the engine takes 6.0 GB of memory and generates 38 to 44 tokens per second, with an 8 GB pool 57 to 77. On the same computer llama.cpp reached 7 to 9 tokens per second. For any pool size and any order of loading the results are identical to the bit. It is also shown that moving a small part of the layers from 4 to 8 bits lowers perplexity by 13–20% for 0.17 GB of additional memory, yet no statistically significant gain was found on three task benchmarks (on IFEval 75.0% against 70.5% of the prompts, p = 0.20). All measurements were made on one computer.
+This work studies how mixture-of-experts language models can run on personal computers whose memory is smaller than the weights of the model. The aim is to run Qwen4-35B-A3B (32.2 GB in 4 bits) on an Apple M2 Pro with 16 GB of unified memory without skipping experts or changing the result of the computation. A dedicated engine is proposed. Frequently used experts stay in a pool of limited size, the others are read from the SSD during the pass. The GPU receives one sequence of commands for the whole pass and keeps computing while data arrive. Speculative decoding speeds up generation further. With a 4 GB pool and experts in 4 bits the engine takes 6.0 GB of memory and generates 36 to 46 tokens per second. With published experts trained for 2 and 3 bits [22, 23] it takes 6.2 GB and generates 51 to 60. On the same computer llama.cpp reached 7 to 9 tokens per second. For any pool size and any order of loading the results are identical to the bit. On 1,514 questions of five benchmarks, two of them in Russian, the pack with trained experts solved 1.5 percentage points more than the one with 4-bit experts (95% interval -0.2 to +3.1), so a loss of more than half a point is unlikely. Its forecasts are about as near to those of the 16-bit original, in Kazakh a third farther. All measurements were made on one computer.
 
 **Keywords:** large language models, mixture of experts, limited memory, weight offloading to SSD, speculative decoding, quantization, Apple Silicon, Metal.
 
@@ -34,6 +34,7 @@ The aim is a generation speed sufficient for dialogue and for a software agent, 
 2. A comparison with two open engines on one computer, a verification of exactness and measurements on long contexts (Sections 3.1–3.6).
 3. An estimate of how the quantization of separate groups of layers affects perplexity and task benchmarks (Sections 3.4 and 3.5).
 4. A list of techniques that were tested and brought no gain (Section 3.7).
+5. A pool and kernels for experts of 2, 3 and 4 bits side by side and a comparison of several packs with the 16-bit original (Section 3.9).
 
 ## 2. Materials and methods
 
@@ -45,20 +46,21 @@ The text part of Qwen4-35B-A3B is studied: 40 layers, hidden size 2,048, a vocab
 
 | Component | Size | Location |
 |---|---|---|
-| Experts, 10,240 of 1.77 MB | 18.1 GB | SSD, a part in a pool of 1.4 to 8 GB |
+| Experts in 4 bits, 10,240 of 1.77 MB | 18.1 GB | SSD, a part in a pool of 1.4 to 8 GB |
+| or trained experts in 2 and 3 bits, 1.23 MB on average (Section 3.9) | 12.6 GB | the same |
 | N-gram table | 11.5 GB | SSD, 16 rows are read per token |
-| Common layers | 1.5 GB | memory |
+| Common layers | 1.5 GB, with the trained experts 1.7 GB | memory |
 | MTP module, 64 of 256 experts | 0.14 GB | memory |
 
 ### 2.2. Hardware and software
 
-Apple M2 Pro (12 CPU cores, 19 GPU cores), 16 GB of unified memory, macOS 26.7.1, mains power. Python 3.13, MLX 0.33.0, mlx-vlm 0.8.6, transformers 5.27.1, llama.cpp 1.2.0. Power was measured with macmon and covers the whole chip without the SSD.
+Apple M2 Pro (12 CPU cores, 19 GPU cores), 16 GB of unified memory, macOS 26.7.1 (27.3.1 for Section 3.9), mains power. Python 3.13, MLX 0.33.0, mlx-vlm 0.8.6, transformers 5.27.1, llama.cpp 1.2.0. Power was measured with macmon and covers the whole chip without the SSD.
 
 ### 2.3. Generation
 
 Below, a *pass* is one computation of the model for a group of 1 to 8 tokens. A *miss* is a request for an expert that is not in the pool. Generation is done by a Metal core of about 600 lines.
 
-1. **Pool of experts.** The pool keeps the experts requested most often during the last 2, 20 and 200 tokens. The SSD writes directly into memory that the GPU can read, without an intermediate copy.
+1. **Pool of experts.** The pool keeps the experts requested most often during the last 2, 20 and 200 tokens. The SSD writes directly into memory that the GPU can read, without an intermediate copy. MLX and the generating core use one and the same Metal buffer for it. Two buffers over the same memory are counted twice by the graphics driver: 12.7 GB in place of 7.4, which left the windows of other programs short of graphics memory.
 2. **One sequence of commands per pass.** Control does not return to the CPU between layers. The GPU writes down the numbers of the experts it needs and waits for a flag in shared memory. The commands of the next pass are prepared during the current one.
 3. **Overlap of reading and computation.** While a missing expert is being read, the GPU computes the other experts of the layer. It then computes one following layer in advance without the missing expert to learn which experts will be needed next. This preliminary result is discarded and does not affect the answer.
 4. **Reading threads that stay active.** Reading an expert takes 0.5 ms, waking a thread another 0.2 ms. Three reading threads therefore do not sleep during generation.
@@ -75,13 +77,17 @@ The state of a conversation is held in memory once and shared by MLX and the gen
 
 ### 2.5. Quantization
 
-The original build uses 4 bits for all layers except the router. In the working version the hyper-connections, the token embeddings and the keys and values of the n-gram table use 8 bits. These layers come from the Unsloth build [8]. The groups were chosen by perplexity on two texts and verified on three others (Section 3.4).
+The original build uses 4 bits for all layers except the router. In the working version the hyper-connections, the token embeddings and the keys and values of the n-gram table use 8 bits. These layers come from the Unsloth build [8]. The groups were chosen by perplexity on two texts and verified on three others (Section 3.4). This pack is called `4bit-fine` below. Since 2 January 2027 the default is the pack `gsq`, in which the experts are replaced by those of ISTA-DASLab, trained for 2 and 3 bits [22, 23]. 170 more small matrices of the common layers use 8 bits there (Section 3.9).
 
 ### 2.6. Choice of the token
 
 The reasoning of the model is generated at temperature 1.0, top_p 0.95 and top_k 20, the answer after it at 0.7, 0.8 and 20. The authors of the model recommend these values.
 
-Qwen4 inserts Chinese and Korean words into Russian text. This is reported for 16-bit weights in other engines as well [9]. In the chat and the server the logit of a token with such characters is lowered by 4 if the previous token has none. The rule does not apply when the question is in one of these languages or concerns them. The `--foreign` option switches it off. All measurements of speed and quality were made without the rule.
+Qwen4 inserts Chinese and Korean words into Russian text. This is reported for 16-bit weights in other engines as well [9]. In the chat and the server the logit of a token with such characters is lowered by 4 if the previous token has none. The rule does not apply when the question is in one of these languages or concerns them.
+
+The model also goes on in Latin letters in the middle of a Russian word («клетокcalled»). With the option `--whole-words` a token that begins with a Latin letter is lowered by 4 in the same way if the previous token ends with two Russian letters. Letters that stand one by one, as in the regular expression `[а-яa-z]`, are left alone and so are pairs that already stand in the conversation. On 30 questions written after the rule, three answers to each, the number of words with mixed letters fell from 22 in 13,483 words to 12 in 13,516. Seven answers were mended and none got worse (`studies/slips_open.py`). The bar set beforehand was half as many such words, so the rule is off unless asked for. Words that begin in Latin letters are not caught. A temperature of 0.3 or min_p 0.1 did not help: 23 answers of 160 had mixed words with either and with the usual values.
+
+The `--foreign` option switches the first rule off. All measurements of speed and quality were made without them.
 
 ### 2.7. Approximate mode
 
@@ -95,7 +101,9 @@ In the `--quick` mode a missing expert is skipped if the square root of the sum 
 
 **Perplexity.** The text is divided into fragments of 1,024 tokens and the second half of each is scored. Lower is better.
 
-**Tasks.** HumanEval [11] (164 tasks), the first 100 questions of GSM8K [12] and the first 200 prompts of IFEval [13]. Deterministic choice of the token, no reasoning. 95% Wilson confidence intervals are given. Variants were compared on the same tasks with the exact McNemar test. The IFEval judge has a random component. Its seed is fixed, another seed shifts a count by one or two.
+**Tasks.** HumanEval [11] (164 tasks), the first 100 questions of GSM8K [12] and the first 200 prompts of IFEval [13]. Deterministic choice of the token, no reasoning. 95% Wilson confidence intervals are given. Variants were compared on the same tasks with the exact McNemar test. The IFEval judge has a random component. Its seed is fixed, another seed shifts a count by one or two. Two benchmarks in Russian were added for Section 3.9: MGSM [24], all 250 questions of school maths translated by people; Global-MMLU [25], 800 questions on 35 subjects with four answers to choose from. In the second the model is asked for one letter. Where it began to reason instead (11 to 16% of the questions), it was asked again with the answer begun for it.
+
+**Closeness to the original.** The 16-bit model runs layer by layer beside the quantized ones on the same texts (`studies/weights`). KL between the distributions of the next token is averaged over pieces of 1,024 tokens of open text in Kazakh, Russian and English, of thoughts, instructions, code and tool calls.
 
 ## 3. Results
 
@@ -276,6 +284,7 @@ To leave memory for the context a server with an 8 GB pool reduces it as the con
 | A smaller pool while the prompt is processed (`measure/long_read.py`) | 460 tokens per second in place of 330, but restoring the pool takes 5 s per turn |
 | A pool that grows automatically | macOS counts memory freed by compression as free. The engine took 11 GB and caused swapping |
 | Control code moved from Python to Rust | at most 2 of 29 ms per token were spent outside the GPU and the SSD, most of it was removed by other means. Now Python takes 0.5 of 35 ms per pass without proposals and 1.9 of 62 ms with them (`measure/outside.py`) |
+| Common layers fitted to make up for the errors of the trained experts (`studies/weights/common.py`) | distance from the 16-bit original 0.247, 0.175 and 0.097 in Russian, English and code in place of 0.261, 0.174 and 0.098 |
 | The Neutrino-2 model (4.8 GB) as the agent | 5 of 5 runs succeeded in 87 s on average, but long lists repeat without end |
 
 ### 3.8. Change of topic
@@ -295,6 +304,71 @@ The pool chooses experts by their use in the last tokens, so right after a chang
 
 A change of topic adds about 0.13 s in total to the first 50 tokens. During the first 20 tokens after a move to another topic or language about 1,800 experts are loaded from the SSD, while the pool holds 2,260, so its contents are soon renewed. In three runs the shares differed by at most 0.1 percentage points. The times are those of the third run. The effect of a change of topic with speculative decoding was not measured.
 
+### 3.9. Experts trained for 2 and 3 bits
+
+ISTA-DASLab published a build of the same model in which every weight of the experts was chosen by training for its few bits (GSQ [22]) and the bits were shared out between the layers under a limit on the total size (RCO [23]). 39 of 40 layers of these experts are used here in 2 and 3 bits. Layer 38, which that build keeps in more bits, has the 4-bit experts of the other packs. No number was changed, only the order in memory. An expert takes 1.23 MB on average in place of 1.77, so a 4 GB pool holds 3,164 experts in place of 2,260 and each miss reads less. The layers have experts of different sizes, therefore the pool is divided into pages of 4,096 bytes with places of up to three sizes.
+
+The common layers were improved at the same time: 170 more small matrices, mostly those that write the result of a layer, use 8 bits (0.2 GB more memory). Four packs were compared. `4bit-fine` is the one of Sections 2.5 and 3.5, `4bit-finer` has the same experts and the improved common layers, `gsq` the trained experts and the improved common layers. In the blend the first and last ten layers have the 4-bit experts and the others the trained ones.
+
+**Table 14.** Speed in tokens per second and energy with a 4 GB pool. Median of the runs, in turns on an idle computer
+
+| Pack | Runs | Russian text | Code | Edit of code | Energy, J per token | Memory |
+|---|---|---|---|---|---|---|
+| `4bit-fine` | 6 | 45.5 | 37.7 | 36.0 | 0.48–0.64 | 6.0 GB |
+| `4bit-finer` | 4 | 43.2 | 37.7 | 34.8 | 0.49–0.61 | 6.2 GB |
+| blend | 2 | 48.4 | 40.6 | 43.7 | 0.50–0.54 | 6.2 GB |
+| `gsq` | 4 | 52.1 | 51.2 | 59.9 | 0.42–0.53 | 6.2 GB |
+
+Now and then the SSD itself delivers half its usual speed for 5 to 14 seconds. It does so without the engine too: in five minutes of plain reading it fell from 6.6 to 3.2 GB/s twice (`studies/ssd/steady.c`). Neither its temperature nor writes by other programs explain it, the cause was not found. Two of the 16 runs of Table 14 fell into such a moment, an edit of code with `4bit-fine` (23.3) and one with `4bit-finer` (25.3). The fewer reads a pack needs, the less it loses.
+
+Prompts are processed equally fast: 8,000 tokens at 512 to 532 tokens per second with every pack. In a conversation that grew to 34,800 tokens `gsq` generated 35 to 40 tokens per second and `4bit-fine` 29 to 31. Memory rose from 6.4 to 7.5 GB and from 6.2 to 7.2 GB. With 60,000 tokens of code `gsq` found six of six facts (as in Table 11) and took 9.3 GB at most.
+
+A server with `gsq` worked for 30 minutes without a break (`tests/soak_test.py`): 186 rounds of a new text of 6,000 to 16,000 characters, a second question on it, a long answer broken off by the client and a short question. No answer was lost and the short question was answered correctly every time. The process held 6.88 GB in the first third of the time and 6.90 GB in the last.
+
+**Table 15.** Speed and size of the pool, tokens per second on Russian text, code and an edit of code, one run
+
+| Pool | `4bit-fine` | `gsq` |
+|---|---|---|
+| 2 GB | 32, 19, 19 | 40, 36, 35 |
+| 3 GB | 40, 32, 29 | 45, 45, 48 |
+| 4 GB | 46, 38, 35 | 52, 51, 60 |
+| 6 GB | 55, 49, 55 | 58, 60, 76 |
+
+With trained experts a 2 GB pool is about as fast on code as a 4 GB pool with 4-bit experts.
+
+**Table 16.** Distance from the forecasts of the 16-bit original, KL, 28 pieces of 1,024 tokens. Last column: distance divided by that of `4bit-fine` on the same piece, geometric mean and 95% interval by resampling the pieces
+
+| Pack | Kazakh | Russian | English | Thoughts | Instructions | Code | Tool calls | All | Same first choice as the original | Against `4bit-fine` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `4bit-fine` | 0.168 | 0.192 | 0.127 | 0.260 | 0.104 | 0.079 | 0.754 | 0.223 | 85.9% | 1 |
+| `4bit-finer` | 0.119 | 0.131 | 0.081 | 0.221 | 0.065 | 0.052 | 0.619 | 0.169 | 87.7% | 0.69 (0.65 to 0.72) |
+| blend | 0.150 | 0.171 | 0.104 | 0.226 | 0.092 | 0.077 | 0.660 | 0.196 | 86.9% | 0.86 (0.81 to 0.91) |
+| `gsq` | 0.227 | 0.209 | 0.128 | 0.259 | 0.103 | 0.101 | 0.776 | 0.242 | 85.4% | 1.07 (0.99 to 1.16) |
+
+The layers of the blend were chosen on 14 of these pieces. On the other 14 alone the ratios are the same: 0.68 for `4bit-finer`, 0.86 for the blend, 1.07 for `gsq`. `gsq` is as near to the original as `4bit-fine` in English, thoughts and instructions. In Kazakh it is farther by a third, on all five pieces. In code it is farther too. In Russian it is nearer on two pieces of five and farther on three. In the first and last ten layers the trained experts cost about twice as much as in the middle, which is why the blend keeps the 4-bit experts there (`studies/weights`).
+
+**Table 17.** Questions solved by both packs, compared pair by pair (exact McNemar test)
+
+| Benchmark | `4bit-fine` | `gsq` | Corrected and spoiled by `gsq` | p |
+|---|---|---|---|---|
+| HumanEval, 164 programs | 154 | 150 | 3 and 7 | 0.34 |
+| GSM8K, 100 problems | 96 | 99 | 3 and 0 | 0.25 |
+| IFEval, 200 instructions | 150 | 162 | 23 and 11 | 0.06 |
+| Global-MMLU in Russian, 800 questions [25] | 597 | 608 | 61 and 50 | 0.34 |
+| MGSM in Russian, 250 problems [24] | 232 | 232 | 5 and 5 | 1.00 |
+| All, 1,514 questions | 1,229 | 1,251 | 95 and 73 | 0.10 |
+
+The difference over all questions is 1.5 percentage points in favour of `gsq` (95% interval -0.2 to +3.1). The three English benchmarks were run with `gsq` once more after a correction in the kernels; the first run had given 151, 98 and 157. `4bit-finer` was run on the first four benchmarks and solved 1,008 questions of 1,264 against 997 of `4bit-fine` (p = 0.36). Improved common layers therefore bring the forecasts nearer to the original without a visible effect on these tasks.
+
+**Table 18.** Agent work in pi, two small tasks with hidden tests, a low level of reasoning, 10 runs of each task with each pack in turns
+
+| Quantity | `4bit-fine` | `gsq` |
+|---|---|---|
+| Runs solved | 16 of 20 | 19 of 20 |
+| Time of a run, mean and median | 77 and 62.5 s | 66 and 56.5 s |
+
+The difference in solved runs is not significant (Fisher's exact test, p = 0.34).
+
 ## 4. Discussion
 
 ### 4.1. Interpretation
@@ -303,28 +377,30 @@ The gain in speed comes mostly from less idle time. A pass of one token keeps th
 
 The experiments with expert prediction showed that the upper bound of a gain is worth estimating before development. A simulation with perfect predictions gave a bound of 22%, which made further training of the network pointless.
 
-Bitwise agreement and closeness to float32 confirm that the computation is correct but say nothing about the quality of the weights. The flaws of the original quantization were found only by comparison with another build. At the same time the 13–20% drop in perplexity led to no proven gain on task benchmarks. On HumanEval and GSM8K the original weights already solve 93–96%, so these benchmarks hardly separate the variants. On IFEval, where the original weights solve 70.5%, the new ones solved 4.5 percentage points more. With the observed share of diverging answers about 750 prompts are needed to detect such a difference reliably (80% power, 5% level), almost four times the sample used and more than the 541 prompts of the whole benchmark. All three benchmarks are in English.
+Bitwise agreement and closeness to float32 confirm that the computation is correct but say nothing about the quality of the weights. The flaws of the original quantization were found only by comparison with another build. At the same time the 13–20% drop in perplexity led to no proven gain on task benchmarks. On HumanEval and GSM8K the original weights already solve 93–96%, so these benchmarks hardly separate the variants. On IFEval, where the original weights solve 70.5%, the new ones solved 4.5 percentage points more. With the observed share of diverging answers about 750 prompts are needed to detect such a difference reliably (80% power, 5% level), almost four times the sample used and more than the 541 prompts of the whole benchmark. These three benchmarks are in English. Section 3.9 adds two in Russian.
+
+Close forecasts and solved tasks are different measures. The pack `4bit-finer` is nearer to the original than `4bit-fine` on all 28 pieces of text, yet the gain in solved questions is not proven. The benchmarks used here hardly notice differences of this size. So equal results of `gsq` on them do not show that it is equal everywhere. Kazakh, where it is farther from the original, was not tested on tasks.
 
 ### 4.2. Limitations
 
 1. **One computer.** All measurements were made on one M2 Pro with 16 GB. Other Apple Silicon models were not tested.
 2. **Number of runs.** The other engines, the agent task and the experiments with long contexts were run once each. Their variance was not estimated.
 3. **Comparison of engines.** llama.cpp uses another 4-bit build of the same model, UD-IQ4_XS, with a slightly lower perplexity. No comparison was made with an 8 GB pool. The speed of streamlx, oMLX, Edge0 and DeepInfer-Mac, which are built in a similar way, was not measured on this computer.
-4. **Mixed versions of the weights.** Tables 3, 4, 9, 10 and 11 were obtained with the original weights. With the new weights the speed on two tasks and the benchmarks of Table 8 were measured again.
-5. **No reference model.** The full model in 16 bits was not available for comparison. The same quantized weights in float32 served as the reference.
-6. **Sample size.** Samples of 100 to 200 tasks cannot reliably reveal differences of a few percentage points. The six facts of Table 11 show that the context is preserved, not how well the model reasons over it.
+4. **Mixed versions of the weights.** Tables 3, 4, 9, 10, 11 and 13 were obtained with experts in 4 bits. For the default pack with trained experts speed, benchmarks, agent work and long contexts were measured again (Section 3.9), Spec-Bench and the change of topic were not.
+5. **Reference model.** In Sections 3.1 to 3.8 the same quantized weights in float32 served as the reference. The 16-bit original was used only in Section 3.9 and only for forecasts on 28 pieces of text. The benchmarks were not run on it.
+6. **Sample size.** Separate benchmarks of 100 to 250 tasks cannot reliably reveal differences of a few percentage points. The six facts of Table 11 show that the context is preserved, not how well the model reasons over it.
 7. **Functionality.** One model, text only, one request at a time. Contexts over 128,000 tokens were not tested.
 8. **Memory.** With an 8 GB pool the engine takes 9.7 GB and macOS moves idle programs to the swap file.
 
 ## 5. Conclusion
 
-A mixture-of-experts model whose weights are twice the size of memory can run exactly on a personal computer with 16 GB at 38 to 77 tokens per second. This required a pool of experts based on the frequency of requests, one sequence of GPU commands that overlaps with reads from the SSD and speculative decoding. The engine works with contexts of up to 128,000 tokens and is usable for a local software agent.
+A mixture-of-experts model whose weights are twice the size of memory can run exactly on a personal computer with 16 GB at 36 to 77 tokens per second, with a 4 GB pool and experts trained for 2 and 3 bits at 51 to 60. This required a pool of experts based on the frequency of requests, one sequence of GPU commands that overlaps with reads from the SSD and speculative decoding. The engine works with contexts of up to 128,000 tokens and is usable for a local software agent.
 
 Directions for further work:
 
 - measurements on other computers and repeated runs of the other engines;
-- evaluation of the new weights on larger samples, on Russian and on harder benchmarks;
-- 5 bits for one of the three matrices of an expert, which adds 8% to the volume of reads;
+- harder benchmarks that separate the packs;
+- experts trained for few bits with more text in languages such as Kazakh;
 - 8 bits for the n-gram table, which needs additional space only on the SSD;
 - several answers generated at once with the weights read once for all;
 - an end to reasoning when the answer no longer changes;
@@ -363,42 +439,51 @@ The code is published under the MIT licence (`LICENSE`). The weights of the mode
 19. oMLX, pull request 4037. [github.com/jundot/omlx/pull/4037](https://github.com/jundot/omlx/pull/4037).
 20. Eliseev A., Mazur D. Fast Inference of Mixture-of-Experts Language Models with Offloading. 2023. [arXiv:2312.17238](https://arxiv.org/abs/2312.17238).
 21. Madan V., Singhania P., Bhatele A. et al. Speculating Experts Accelerates Inference for Mixture-of-Experts. 2026. [arXiv:2603.19289](https://arxiv.org/abs/2603.19289).
+22. Dadgarnia A., Tabesh S., Nikdan M. et al. GSQ: Highly-Accurate Low-Precision Scalar Quantization for LLMs via Gumbel-Softmax Sampling. 2026. [arXiv:2604.18556](https://arxiv.org/abs/2604.18556). Weights: [huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF).
+23. Helcig M., Alistarh D. Model Compression with Exact Budget Constraints via Riemannian Manifolds. 2026. [arXiv:2605.00649](https://arxiv.org/abs/2605.00649).
+24. Shi F., Suzgun M., Freitag M. et al. Language Models are Multilingual Chain-of-Thought Reasoners. 2022. [arXiv:2210.03057](https://arxiv.org/abs/2210.03057).
+25. Singh S., Romanou A., Fourrier C. et al. Global MMLU: Understanding and Addressing Cultural and Linguistic Biases in Multilingual Evaluation. 2024. [arXiv:2412.03304](https://arxiv.org/abs/2412.03304).
 
 ## Appendix A. Installation and use
 
 ### A.1. Installation
 
-Needed: a Mac with Apple silicon and 16 GB, 70 GB of free disk (32 stay), [uv](https://docs.astral.sh/uv/), the command line tools of Xcode (`xcode-select --install`). Tried from an empty folder on 2026-12-31 with macOS 26.7.1, only the model of step 2 was already on the disk. The common layers, the embeddings, the head and one layer of experts came out the same to the byte as in the pack in use, the server answered.
+Needed: a Mac with Apple silicon and 16 GB, 100 GB of free disk on the way (27 GB stay once the rest is deleted), [uv](https://docs.astral.sh/uv/), the command line tools of Xcode (`xcode-select --install`).
 
 ```
 git clone https://github.com/sfrangulov/carry-on && cd carry-on
-
-# 1. Python and the libraries, at pinned versions: some seconds
-uv venv --python 3.13 .venv
-uv pip install --python .venv/bin/python -r requirements.txt
-
-# 2. The model, 32.2 GB
-.venv/bin/hf download lmstudio-community/Qwen4-35B-A3B-MLX-4bit --revision 6a3a6ed7b4200b658fb10b690d869272e93cb598
-#    it prints the folder of the model: put it in place of MODEL below
-
-# 3. Two small parts of other builds, 1.7 and 0.9 GB: the look-ahead head and the layers for which 8 bits pay
-.venv/bin/python fetch.py head fine
-
-# 4. The pack: every expert a piece of its own, the n-gram table by rows. Some minutes, 30 GB
-C=~/.cache/carry-on
-.venv/bin/python carry.py pack MODEL $C/qwen4-35b-a3b-4bit-half
-PACK=$C/qwen4-35b-a3b-4bit-half .venv/bin/python carry.py head $C/head-bf16.safetensors
-.venv/bin/python carry.py fine $C/qwen4-35b-a3b-4bit-half $C/fine-8bit.safetensors
-
-# 5. Does it work?
+./install.sh
 ./carry-on chat
 ```
 
-The core builds itself with clang at the first start. The engine uses the pack `qwen4-35b-a3b-4bit-fine`; it shares the experts with the first one by hard links, so both together take 34 GB. `PACK=FOLDER` starts the engine with another pack.
+`install.sh` fetches 52 GB at pinned revisions, builds the pack and asks the model one question. It goes on where it stopped and ends with a list of what can be deleted. Tried on 2 January 2027 with macOS 27.3.1 from an empty home folder: about 15 minutes of downloads, then 2 minutes of work. The pack came out the same to the byte as the one used for Section 3.9. It answered after everything on the list had been deleted.
 
-After that these can be deleted: the model of step 2, `head-bf16.safetensors`, `fine-8bit.safetensors` and the folder `qwen4-35b-a3b-4bit-half`. The pack holds the tokenizer and the settings too.
+| Step | What is done |
+|---|---|
+| 1 | Python 3.13 and the libraries at pinned versions |
+| 2 | The model in 4 bits (32.2 GB) and the trained experts of ISTA-DASLab (16.6 GB) |
+| 3 | Small parts of other builds, 3.4 GB (`fetch.py`): the look-ahead head, the layers for which 8 bits pay and the matrices that are turned to 8 bits here |
+| 4 | The pack: every expert a piece of its own, the n-gram table by rows (`carry.py`, `small.py`) |
+| 5 | One question to the model |
 
-Without the head everything works, only slower. Whose the parts are and on what terms: `SOURCES.md`.
+The core builds itself with clang at the first start. On the way four packs arise in `~/.cache/carry-on`. They share equal parts by hard links, so each can be deleted without harm to the others:
+
+| Pack | Experts | Common layers |
+|---|---|---|
+| `qwen4-35b-a3b-gsq`, the default | trained, 2 and 3 bits | 4 and 8 bits |
+| `qwen4-35b-a3b-4bit-finer` | 4 bits | the same |
+| `qwen4-35b-a3b-4bit-fine` | 4 bits | 170 matrices fewer in 8 bits |
+| `qwen4-35b-a3b-4bit-half` | 4 bits | 4 bits |
+
+`PACK=FOLDER ./carry-on chat` starts the engine with another pack. Those who write in Kazakh or would rather stay nearer to the original can mix the two kinds of experts. That costs speed, a fifth of it on code (Section 3.9):
+
+```
+C=~/.cache/carry-on/qwen4-35b-a3b
+.venv/bin/python small.py blend $C-gsq $C-4bit-finer $C-blend 0-9,30-39
+PACK=$C-blend ./carry-on chat
+```
+
+Whose the parts are and on what terms: `SOURCES.md`.
 
 ### A.2. Running
 
@@ -415,9 +500,10 @@ Without the head everything works, only slower. Whose the parts are and on what 
 | `--idle 15` | after so many minutes without work the model leaves the memory; back in 2.4 s |
 | `--no-think` | answers without thoughts |
 | `--foreign` | Chinese and Korean words are not held back in other texts, see Section 2.6 |
+| `--whole-words` | Latin letters that go on with a Russian word are held back, see Section 2.6 |
 | `--no-save` | nothing is written to the disk |
 
-Long texts read once are kept in `~/.cache/carry-on/states-fine` (token numbers and the model's state, up to 6 GB, on this Mac only): the text can be restored from them, so use `--no-save` for private papers. The server listens on this Mac only and refuses pages from other sites.
+Long texts read once are kept in `~/.cache/carry-on/states-NAME`, a folder for each pack, `states-gsq` for the default one (token numbers and the model's state, up to 6 GB, on this Mac only): the text can be restored from them, so use `--no-save` for private papers. The server listens on this Mac only and refuses pages from other sites.
 
 ### A.3. Work with the pi agent
 
@@ -448,11 +534,16 @@ zsh tests/fetch_benches.sh                       # the public benchmarks at the 
 | Change of topic, about two minutes | `.venv/bin/python measure/topic_change.py 4` |
 | Spec-Bench | `.venv/bin/python versus/spec_bench.py exact 128 5 8` |
 | Quality on tasks | `zsh versus/night2.sh quality`, one to two hours; `zsh versus/night_fine.sh 1 8` waits for the night and gives way to whoever uses the server |
+| Packs on the same questions, in pairs | `PACK=FOLDER TAG=-NAME .venv/bin/python tests/public.py mmlu_ru exact 800` for each (also `mgsm_ru`, `gsm8k`, `ifeval`; the Russian ones after `tests/fetch_russian.py`), `tests/humaneval.py`, then `tests/pairs.py OLD NEW` |
+| Packs against the 16-bit original, 65 GB to fetch | `studies/weights/original.py`, `studies/weights/calib.py`, then `studies/weights/both.py 14 exam` and `14 fresh` |
+| Words with mixed letters in Russian answers, about ten minutes a pack | `.venv/bin/python studies/slips_open.py OUT.jsonl NAME 4`, then `studies/slips_count.py OUT.jsonl` |
+| Slow runs now and then: is it the SSD? | `.venv/bin/python measure/stall.py 8 4 ru,code,edit`, `studies/ssd/steady.c`, `studies/ssd/temperature.m` |
+| Graphics memory and work beside other programs | `.venv/bin/python measure/neighbours.py 60`, `.venv/bin/python tests/soak_test.py 10` |
 | Quality of the weights | `PACK=FOLDER .venv/bin/python studies/weights_test.py ~/.cache/carry-on/texts/ru.txt 5` |
-| Is the core right? | `tests/core_test.py`, `tests/block_test.py`, `tests/quality.py FILE`, `tests/truth_test.py` |
-| Is the state right? | `tests/once_test.py`, `tests/ways_test.py`, `tests/saved_test.py`, `tests/broken_test.py`, `tests/resize_test.py` |
+| Is the core right? | `tests/core_test.py`, `tests/block_test.py`, `tests/paged_test.py`, `tests/quality.py FILE`, `tests/truth_test.py` |
+| Is the state right? | `tests/once_test.py`, `tests/ways_test.py`, `tests/saved_test.py`, `tests/broken_test.py`, `tests/resize_test.py`, `tests/let_go_test.py` |
 | Is the server right? | `./carry-on serve &`, then `tests/api_test.py`, `tests/rough_test.py`; `tests/leave_test.py` starts its own |
-| Is the choice of a token right? | `tests/pick_test.py`, `tests/dice_test.py`, `tests/calm_test.py`, `tests/marks_test.py`, `tests/shy_test.py` |
+| Is the choice of a token right? | `tests/pick_test.py`, `tests/dice_test.py`, `tests/calm_test.py`, `tests/marks_test.py`, `tests/shy_test.py`, `tests/glue_test.py` |
 | Agent work | `tests/agent_test.py`, `tests/pi_test.py low`, `tests/long_test.py 4 5500`, `tests/deep_test.py 115000` |
 
 Every script says in its first lines what it asks and what its words mean. What came out lies in `results/` and `versus/results-DAY.txt`.
@@ -473,7 +564,9 @@ Every script says in its first lines what it asks and what its words mean. What 
 | 31 December, morning | The pi agent connected, faster choice of a token, the rule for Chinese and Korean words | | |
 | Midday | One copy of the conversation state, 128,000 tokens tested | | 347–483 on long texts |
 | Afternoon | Mixed quantization of 4 and 8 bits | no change | |
+| 1 January, evening | Experts in 2 and 3 bits in a pool of pages, 170 more matrices in 8 bits. Graphics memory counted once | 53 and 52 | 524 |
+| 2 January, morning | An optional rule for Latin letters inside Russian words, installation by one script | no change | |
 
 ## Appendix D. Contents of the repository
 
-`fetch.py` the parts from the network; `carry.py` weights, pool, reading, writing loop; `look.py` sparse attention and `rows.py` experts for reading; `core/` and `core.py` the Metal core; `talk.py` chat template, saved states, tools; `serve.py` chat and server; `solve.py` the model checks its own code. `tests/` exactness, quality, server; `measure/` speed and energy; `versus/` other engines and Spec-Bench (`versus/all.sh`, `versus/night.sh`); `studies/` experiments of the way here, some need older commits; `results/` what came out. `SOURCES.md`: what is not ours and on what terms. `LICENSE`: MIT, for our own code.
+`fetch.py` the parts from the network; `install.sh` all of the installation; `carry.py` weights, pool, reading, writing loop; `small.py` packs with smaller experts; `look.py` sparse attention and `rows.py` experts for reading; `core/` and `core.py` the Metal core; `talk.py` chat template, saved states, tools; `serve.py` chat and server; `solve.py` the model checks its own code. `tests/` exactness, quality, server; `measure/` speed and energy; `versus/` other engines and Spec-Bench (`versus/all.sh`, `versus/night.sh`); `studies/` experiments of the way here, some need older commits; `results/` what came out. `SOURCES.md`: what is not ours and on what terms. `LICENSE`: MIT, for our own code.

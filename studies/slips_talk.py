@@ -5,7 +5,7 @@ import json, re, time, numpy as np, carry, core, talk
 q = json.load(open(sys.argv[1])); t = talk.Talk(gb=2.0, save=False); e, tok = t.e, t.tok; c = core.Core(e); T = (1.0, .7, .5); how = dict(top_k=20, top_p=.95); V = e.cfg.vocab_size
 word = [tok.decode([i]) for i in range(V)]; cyr = np.array([bool(re.search("[а-яё]", w, re.I)) for w in word]); lat = np.array([bool(re.fullmatch(r"\s?[a-z]+", w)) for w in word])
 def look(z, last, y):   # the chance of the written token at each temperature, its rank, the best one; the chance of a Latin piece where the likeliest is Russian
-    z = z + t.shy if not t.shy[last] else z; p = []; slip = []
+    z = z + t.shy.east if not t.shy.east[last] else z; p = []; slip = []
     for h in T: k, x = carry.allowed(z, h, **how); p.append(float(x[k == y].sum())); slip.append(float(x[lat[k]].sum()) if cyr[z.argmax()] else 0.0)
     return p, int((z > z[y]).sum()) + 1, int(z.argmax()), slip
 one, had = e.fresh(), []; total = {"core": np.zeros(3), "MLX": np.zeros(3)}; n = 0; far = []

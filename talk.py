@@ -34,22 +34,36 @@ def copied(state):   # other objects over the same memory: what is recurrent MLX
         if isinstance(d, ArraysCache): d.cache = [x[...] if isinstance(x, mx.array) else x for x in d.cache]
     return out
 
+class Letters:
+    """What is added to the logit of a token because of the one before it. Qwen4 drops Chinese and Korean words into Russian sentences, in every engine and with full weights too (tests/cjk_test.py), and goes on in Latin letters in the middle of a Russian word: «тапетумLucidum», «клетокcalled» (studies/slips_open.py).
+    `by` goes to tokens with Chinese or Korean letters when the one before has none, and with `whole` to tokens that begin with a Latin letter when the one before ends with two Russian ones: a slip was at most about as likely as the right word, what is meant leads by far more.
+    Left alone: «[а-яa-z]», where the letters stand one by one, and pairs that stand in the talk already, as in the name of a file."""
+    def __init__(self, vocab, size, by, whole=False):
+        bs = [*range(33, 127), *range(161, 173), *range(174, 256)]; sign = {b: chr(b) for b in bs} | {b: chr(256 + k) for k, b in enumerate(x for x in range(256) if x not in bs)}; some = lambda a, b: "[" + "".join(re.escape(sign[x]) for x in range(a, b + 1)) + "]"   # the letters that stand for bytes in the vocabulary
+        east, russian = re.compile(some(0xE3, 0xED)).search, re.compile(f"(?:{some(0xD0, 0xD4)}{some(0x80, 0xBF)}){{2}}$").search   # first bytes of U+3000 to U+DFFF; two letters of U+0400 to U+052F
+        self.east, self.latin, self.ends = np.zeros(size, np.float32), np.zeros(size, bool), np.zeros(size, bool)
+        for t, i in vocab.items():
+            if i < size: self.east[i] = by if east(t) else 0; self.latin[i] = t[0].isascii() and t[0].isalpha(); self.ends[i] = bool(russian(t))
+        self.after = np.where(self.latin, np.float32(by), self.east) if whole else self.east
+    def knowing(self, ids):
+        """The rule for a text that begins with ids: last token -> what is added to each token, or None."""
+        x = np.asarray(ids, np.int64); free = {}
+        for k in np.flatnonzero(self.ends[x[:-1]] & self.latin[x[1:]]): free.setdefault(int(x[k]), []).append(int(x[k + 1]))
+        def rule(last):
+            if self.east[last]: return None
+            if not self.ends[last]: return self.east
+            if last not in free: return self.after
+            a = self.after.copy(); a[free[last]] = 0; return a
+        return rule
 class Talk:
     CALM = dict(temperature=.7, top_p=.8, top_k=20)   # what the makers of Qwen4 advise for an answer without thoughts; generation_config.json holds only their values for thinking
     ROOM, DISK, LONG, LITTLE = 4e8, 6e9, 1500, 4096   # bytes for states in memory, beside the newest, and on the disk; shorter texts are not worth a file; so many tokens are soon read again
-    def __init__(self, gb=4.0, save=True, pace=0, quick=False, foreign=False, home=carry.HOME):
+    def __init__(self, gb=4.0, save=True, pace=0, quick=False, foreign=False, whole=False, home=carry.HOME):
         self.e = e = carry.Engine(home, gb, polite=True); e.home = e.QUICK if quick else e.home; self.pace = pace; self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
         self.stop = {i("<|im_end|>"), i("<|endoftext|>")}; self.start, self.think, self.unthink, self.tool, self.untool = (i(x) for x in ("<|im_start|>", "<think>", "</think>", "<tool_call>", "</tool_call>")); os.makedirs(STATES, exist_ok=True)
         try: self.how = {k: v for k, v in json.load(open(f"{e.model_path}/generation_config.json")).items() if k in ("temperature", "top_p", "top_k")}
         except OSError: self.how = dict(temperature=1.0, top_p=.95, top_k=20)
-        self.shy = None if foreign else self.held_back(-4.0)
-    def held_back(self, by):
-        """Qwen4 drops Chinese and Korean words into Russian sentences, in every engine and with full weights too (tests/cjk_test.py). Its tokens with such letters get `by` added when the token before has none:
-        a slip was at most about as likely as the right word, where Chinese is asked for it leads by far more."""
-        bs = [*range(33, 127), *range(161, 173), *range(174, 256)]; byte = {chr(b): b for b in bs} | {chr(256 + k): b for k, b in enumerate(x for x in range(256) if x not in bs)}; a = np.zeros(self.e.cfg.vocab_size, np.float32)   # the letters that stand for bytes in the vocabulary
-        for t, i in self.tok.get_vocab().items():
-            if i < a.size and any(0xE3 <= byte.get(c, 0) <= 0xED for c in t): a[i] = by   # first bytes of U+3000 to U+DFFF
-        return a
+        self.shy = None if foreign else Letters(self.tok.get_vocab(), e.cfg.vocab_size, -4.0, whole)
     def shy_for(self, messages):
         """Nothing is held back when the user writes with such letters or speaks of these languages."""
         said = next((str(m.get("content") or "") for m in reversed(messages) if m.get("role") == "user"), ""); return None if re.search("[\u3040-\ud7af]|\\bкита[йяе]|япон|\\bкоре[йяею]|иерогл|chinese|china|japan|korea|mandarin|hanzi|kanji", said, re.I) else self.shy

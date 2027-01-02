@@ -6,7 +6,7 @@ def start():
 def ask(ms): return json.load(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8767/v1/chat/completions", json.dumps(dict(messages=ms, reasoning_effort="none", temperature=0, max_tokens=30)).encode(), {"Content-Type": "application/json"}), timeout=300))
 def end(p): t = time.time(); p.send_signal(signal.SIGTERM); p.wait(30); return time.time() - t
 p = start(); ms = [{"role": "user", "content": text[:9000] + "\nWhat is this? One sentence."}]; a = ask(ms); ms += [a["choices"][0]["message"], {"role": "user", "content": text[9000:17000] + "\nAnd this?"}]; b = ask(ms); s = end(p); print(f"ended in {s:.1f} s, code {p.returncode}, files {len(os.listdir(d))}")
-p = start(); ms += [b["choices"][0]["message"], {"role": "user", "content": "Shorter still."}]; c = ask(ms)["timings"]; print(f"after the restart: {c['prompt']} tokens, knew {c['known']}, started after {c['first_s']} s"); bad |= c["known"] < b["timings"]["prompt"]
+p = start(); ms += [b["choices"][0]["message"], {"role": "user", "content": "Shorter still."}]; c = ask(ms)["timings"]; print(f"after the restart: {c['prompt']} tokens, knew {c['known']} of the {b['timings']['prompt']} read before, started after {c['first_s']} s"); bad |= c["known"] < b["timings"]["prompt"] - 1500   # Talk.LONG: a state that is longer than the one on the disk by less is not worth a new file
 long = [{"role": "user", "content": more}]; w = threading.Thread(target=lambda: [None for _ in [0] if not quiet(long)], daemon=True)
 def quiet(ms):
     try: ask(ms)

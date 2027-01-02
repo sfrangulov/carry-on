@@ -1,6 +1,6 @@
 #!/bin/zsh
 # install.sh: everything from an empty folder to an answer. Goes on where it stopped; what is there already is left as it is.
-# Fetches 51 GB, needs 100 GB of free disk on the way, 27 GB stay once the rest is deleted (it says how at the end).
+# Fetches 52 GB, needs 100 GB of free disk on the way, 27 GB stay once the rest is deleted (it says how at the end).
 set -e; cd "$(dirname "$0")"; C=~/.cache/carry-on; B=$C/qwen4-35b-a3b; P=.venv/bin/python; mkdir -p $C
 say() { print -P "\n%B$1%b"; }
 [[ $(uname -m) = arm64 ]] || { echo "! a Mac with Apple silicon is needed"; exit 1; }

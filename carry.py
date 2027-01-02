@@ -484,9 +484,9 @@ class Engine:
         """Yields tokens. ids: the last 1 to 8 tokens of the text, not read yet; state: what read() made of the `length` tokens before them, past: those tokens.
         At the end the state holds self.length tokens: everything but the last token yielded.
         block: at most so many tokens a pass, 1: no proposals; pace: not more tokens a second than this, for a cool Mac; how: temperature, top_p, top_k, min_p.
-        shy: for each token what is added to its logit, unless the token before it is one of those with a value too (talk.py: foreign letters in the middle of a sentence).
+        shy: talk.Letters, what is added to the logit of a token because of the one before it (foreign letters in the middle of a sentence or a word).
         turn: (token, how): once this token is written, the next ones are chosen that other way."""
-        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); core.l.core_ahead(core.c, self.ahead if self.ahead is not None else 0 if 0 < pace <= 20 else 1); dice = Dice(seed); place = length + len(ids); see = lambda z, last, words=slice(None): real(z) if shy is None or shy[last] else real(z) + shy[words]; draw = (lambda z, last, at, words: pick(see(z, last, words), dice, at, words=words, **how)) if how.get("temperature") else None; past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
+        core = self.core = self.core or core_of(self); core.begin(state, length, min(limit, 4096) + 16); core.l.core_ahead(core.c, self.ahead if self.ahead is not None else 0 if 0 < pace <= 20 else 1); dice = Dice(seed); place = length + len(ids); rule = shy.knowing([*past, *ids]) if shy else lambda last: None; see = lambda z, last, words=slice(None): real(z) if (more := rule(last)) is None else real(z) + more[words]; draw = (lambda z, last, at, words: pick(see(z, last, words), dice, at, words=words, **how)) if how.get("temperature") else None; past = list(past); echo = Echo([*past, *ids]); self.passes, self.took, keep = 0, [], 0
         head = core.head and block > 1
         if head: t, h = self.tail if self.tail and self.tail[0] == past[-len(self.tail[0]):] else ([], np.zeros((1, 8192), np.uint16)); core.past_of_head(h, [*t[1:], ids[0]] if t else [])
         try:
