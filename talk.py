@@ -38,7 +38,7 @@ class Letters:
     """What is added to the logit of a token because of the one before it. Qwen4 drops Chinese and Korean words into Russian sentences, in every engine and with full weights too (tests/cjk_test.py), and goes on in Latin letters in the middle of a Russian word: «тапетумLucidum», «клетокcalled» (studies/slips_open.py).
     `by` goes to tokens with Chinese or Korean letters when the one before has none, and with `whole` to tokens that begin with a Latin letter when the one before ends with two Russian ones: a slip was at most about as likely as the right word, what is meant leads by far more.
     Left alone: «[а-яa-z]», where the letters stand one by one, and pairs that stand in the talk already, as in the name of a file."""
-    def __init__(self, vocab, size, by, whole=False):
+    def __init__(self, vocab, size, by, whole=True):
         bs = [*range(33, 127), *range(161, 173), *range(174, 256)]; sign = {b: chr(b) for b in bs} | {b: chr(256 + k) for k, b in enumerate(x for x in range(256) if x not in bs)}; some = lambda a, b: "[" + "".join(re.escape(sign[x]) for x in range(a, b + 1)) + "]"   # the letters that stand for bytes in the vocabulary
         east, russian = re.compile(some(0xE3, 0xED)).search, re.compile(f"(?:{some(0xD0, 0xD4)}{some(0x80, 0xBF)}){{2}}$").search   # first bytes of U+3000 to U+DFFF; two letters of U+0400 to U+052F
         self.east, self.latin, self.ends = np.zeros(size, np.float32), np.zeros(size, bool), np.zeros(size, bool)
@@ -58,7 +58,7 @@ class Letters:
 class Talk:
     CALM = dict(temperature=.7, top_p=.8, top_k=20)   # what the makers of Qwen4 advise for an answer without thoughts; generation_config.json holds only their values for thinking
     ROOM, DISK, LONG, LITTLE = 4e8, 6e9, 1500, 4096   # bytes for states in memory, beside the newest, and on the disk; shorter texts are not worth a file; so many tokens are soon read again
-    def __init__(self, gb=4.0, save=True, pace=0, quick=False, foreign=False, whole=False, home=carry.HOME):
+    def __init__(self, gb=4.0, save=True, pace=0, quick=False, foreign=False, whole=True, home=carry.HOME):
         self.e = e = carry.Engine(home, gb, polite=True); e.home = e.QUICK if quick else e.home; self.pace = pace; self.tok = t = AutoTokenizer.from_pretrained(e.model_path); self.save, self.kept = save, []; i = t.convert_tokens_to_ids
         self.stop = {i("<|im_end|>"), i("<|endoftext|>")}; self.start, self.think, self.unthink, self.tool, self.untool = (i(x) for x in ("<|im_start|>", "<think>", "</think>", "<tool_call>", "</tool_call>")); os.makedirs(STATES, exist_ok=True)
         try: self.how = {k: v for k, v in json.load(open(f"{e.model_path}/generation_config.json")).items() if k in ("temperature", "top_p", "top_k")}

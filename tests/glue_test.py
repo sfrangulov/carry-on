@@ -1,4 +1,4 @@
-"""glue_test.py: a Latin letter right after a Russian syllable («тапетумLucidum», «клетокcalled») is held back by 4 in the logit with --whole-words. Are the legal cases left alone: letters one by one in a regular expression, a hyphen, a name that stands in the talk, English? Then greedy answers that need such pairs, with the rule and without it. About 60 s."""
+"""glue_test.py: a Latin letter right after a Russian syllable («тапетумLucidum», «клетокcalled») is held back by 4 in the logit, unless --no-whole-words. Are the legal cases left alone: letters one by one in a regular expression, a hyphen, a name that stands in the talk, English? Then greedy answers that need such pairs, with the rule and without it. About 60 s."""
 import sys; sys.path.insert(0, __file__.rsplit("/", 2)[0])
 import time
 from talk import Talk

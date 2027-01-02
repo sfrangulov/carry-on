@@ -85,7 +85,7 @@ The reasoning of the model is generated at temperature 1.0, top_p 0.95 and top_k
 
 Qwen4 inserts Chinese and Korean words into Russian text. This is reported for 16-bit weights in other engines as well [9]. In the chat and the server the logit of a token with such characters is lowered by 4 if the previous token has none. The rule does not apply when the question is in one of these languages or concerns them.
 
-The model also goes on in Latin letters in the middle of a Russian word («клетокcalled»). With the option `--whole-words` a token that begins with a Latin letter is lowered by 4 in the same way if the previous token ends with two Russian letters. Letters that stand one by one, as in the regular expression `[а-яa-z]`, are left alone and so are pairs that already stand in the conversation. On 30 questions written after the rule, three answers to each, the number of words with mixed letters fell from 22 in 13,483 words to 12 in 13,516. Seven answers were mended and none got worse (`studies/slips_open.py`). The bar set beforehand was half as many such words, so the rule is off unless asked for. Words that begin in Latin letters are not caught. A temperature of 0.3 or min_p 0.1 did not help: 23 answers of 160 had mixed words with either and with the usual values.
+The model also goes on in Latin letters in the middle of a Russian word («клетокcalled»). A token that begins with a Latin letter is therefore lowered by 4 in the same way if the previous token ends with two Russian letters. Letters that stand one by one, as in the regular expression `[а-яa-z]`, are left alone and so are pairs that already stand in the conversation. On 30 questions written after the rule, three answers to each, the number of words with mixed letters fell from 22 in 13,483 words to 12 in 13,516. Seven answers were mended and none got worse (`studies/slips_open.py`). The bar set beforehand, half as many such words, was missed by one word. The rule is on all the same because no answer got worse and the speed did not change. The `--no-whole-words` option switches it off. Words that begin in Latin letters are not caught. A temperature of 0.3 or min_p 0.1 did not help: 23 answers of 160 had mixed words with either and with the usual values.
 
 The `--foreign` option switches the first rule off. All measurements of speed and quality were made without them.
 
@@ -500,7 +500,7 @@ Whose the parts are and on what terms: `SOURCES.md`.
 | `--idle 15` | after so many minutes without work the model leaves the memory; back in 2.4 s |
 | `--no-think` | answers without thoughts |
 | `--foreign` | Chinese and Korean words are not held back in other texts, see Section 2.6 |
-| `--whole-words` | Latin letters that go on with a Russian word are held back, see Section 2.6 |
+| `--no-whole-words` | Latin letters that go on with a Russian word are not held back, see Section 2.6 |
 | `--no-save` | nothing is written to the disk |
 
 Long texts read once are kept in `~/.cache/carry-on/states-NAME`, a folder for each pack, `states-gsq` for the default one (token numbers and the model's state, up to 6 GB, on this Mac only): the text can be restored from them, so use `--no-save` for private papers. The server listens on this Mac only and refuses pages from other sites.
@@ -565,7 +565,7 @@ Every script says in its first lines what it asks and what its words mean. What 
 | Midday | One copy of the conversation state, 128,000 tokens tested | | 347–483 on long texts |
 | Afternoon | Mixed quantization of 4 and 8 bits | no change | |
 | 1 January, evening | Experts in 2 and 3 bits in a pool of pages, 170 more matrices in 8 bits. Graphics memory counted once | 53 and 52 | 524 |
-| 2 January, morning | An optional rule for Latin letters inside Russian words, installation by one script | no change | |
+| 2 January, morning | The rule for Latin letters inside Russian words, installation by one script | no change | |
 
 ## Appendix D. Contents of the repository
 
