@@ -268,6 +268,7 @@ To leave memory for the context a server with an 8 GB pool reduces it as the con
 | A neural network that predicts the next experts (`studies/oracle`) | predicts 26% of the misses with 40 candidates. Perfect prediction would speed up generation by 22%, prediction of the accuracy reached gives no gain |
 | Experts predicted two layers ahead by a linear map | 20–35% of the predictions are right, most reads are wasted |
 | A learned eviction rule | 2% fewer reads. Eviction with knowledge of future requests would halve them |
+| An eviction rule with a forecast of the next hundred tokens: a network that sees the history of all experts and the model's hidden state (`studies/forecast`, a replay with the pack `gsq`) | 21% fewer waits for the SSD on texts from the sets it was trained on, 6% on texts written by the model itself. Expected speed-up on the latter: below 2% |
 | 14 other eviction rules for pools of 4, 6 and 8 GB | a gain of 1% at most |
 | Two layers computed in advance in place of one | 1–2% faster, 7–9% more energy |
 | A missing expert replaced by a similar one or by its simplified copy (`tests/home_test.py`, `studies/portrait.py`) | 1.3 to 1.6 times faster, but no closer to the exact answer than skipping the expert |
